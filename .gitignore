@@ -72,8 +72,11 @@ coverage.xml
 # external dependencies
 human_body_prior/
 smplx/
+smplx_models/
 vposer/
 
 # outputs
 
 output/
+
+src/toy/
