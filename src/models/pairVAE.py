@@ -117,5 +117,5 @@ if __name__ == '__main__':
     poseB = torch.tensor(body_pose[1, :63], dtype=torch.float32).view(1, 21, 3).to(device)
 
     out = model(poseA, poseB)
-    print(out["poseA_hat"].shape, out["poseB_hat"].shape)  # should be (B,21,3) [file:31]
+    print(out["poseA_hat"].shape, out["poseB_hat"].shape)
 
