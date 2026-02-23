@@ -4,7 +4,7 @@ import torch
 
 
 @torch.no_grad()
-def export_pair_obj(bm, poseA, poseB, goA, goB, trA, trB, out, out_dir, tag):
+def export_pair_obj(bm, poseA, poseB, goA, goB, trA, trB, betasA, betasB, out, out_dir, tag):
     out_dir = Path(out_dir)
 
     # Flatten body poses for BodyModel: [B,63]
@@ -17,13 +17,15 @@ def export_pair_obj(bm, poseA, poseB, goA, goB, trA, trB, out, out_dir, tag):
     goB = goB.cpu()
     trA = trA.cpu()
     trB = trB.cpu()
+    betasA = betasA.cpu()
+    betasB = betasB.cpu()
 
     # Forward pass uses global_orient + body_pose + transl. [web:106]
-    bodyA_gt = bm(pose_body=A_gt, root_orient=goA, trans=trA)
-    bodyB_gt = bm(pose_body=B_gt, root_orient=goB, trans=trB)
+    bodyA_gt = bm(pose_body=A_gt, root_orient=goA, trans=trA, betas=betasA)
+    bodyB_gt = bm(pose_body=B_gt, root_orient=goB, trans=trB, betas=betasB)
 
-    bodyA_rec = bm(pose_body=A_rec, root_orient=goA, trans=trA)
-    bodyB_rec = bm(pose_body=B_rec, root_orient=goB, trans=trB)
+    bodyA_rec = bm(pose_body=A_rec, root_orient=goA, trans=trA, betas=betasA)
+    bodyB_rec = bm(pose_body=B_rec, root_orient=goB, trans=trB, betas=betasB)
 
     faces = bm.f.detach().cpu().numpy()
 
@@ -34,6 +36,46 @@ def export_pair_obj(bm, poseA, poseB, goA, goB, trA, trB, out, out_dir, tag):
 
     write_obj_combined(out_dir / f"{tag}_gt_pair.obj",  Agt_v, faces, Bgt_v, faces)
     write_obj_combined(out_dir / f"{tag}_rec_pair.obj", Arc_v, faces, Brc_v, faces)
+
+@torch.no_grad()
+def export_single_pair_obj(
+    bm,
+    poseA, poseB,   # reconstructed poses [B,21,3]
+    goA, goB,               # global_orient [B,3] (axis-angle)
+    trA, trB,               # transl [B,3]
+    betasA, betasB,         # shape [B, num_betas]
+    out_dir,
+    tag,
+):
+    """
+    Export a single pair (A_hat, B_hat) into one OBJ:
+      - both people in the same file, as two groups personA / personB.
+    """
+
+    out_dir = Path(out_dir)
+
+    # Flatten body poses for BodyModel: [B,63]
+    A_rec = poseA.reshape(poseA.shape[0], -1).cpu()
+    B_rec = poseB.reshape(poseB.shape[0], -1).cpu()
+
+    goA = goA.cpu()
+    goB = goB.cpu()
+    trA = trA.cpu()
+    trB = trB.cpu()
+    betasA = betasA.cpu()
+    betasB = betasB.cpu()
+
+    # Forward pass uses global_orient + body_pose + transl.
+    bodyA_rec = bm(pose_body=A_rec, root_orient=goA, trans=trA, betas=betasA)
+    bodyB_rec = bm(pose_body=B_rec, root_orient=goB, trans=trB, betas=betasB)
+
+    faces = bm.f.detach().cpu().numpy()
+
+    Arc_v = bodyA_rec.v[0].detach().cpu().numpy()
+    Brc_v = bodyB_rec.v[0].detach().cpu().numpy()
+
+    # One OBJ with both people
+    write_obj_combined(out_dir / f"{tag}_pair.obj", Arc_v, faces, Brc_v, faces)
 
 def write_obj_combined(path, verts_a, faces_a, verts_b, faces_b):
     """
