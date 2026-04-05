@@ -5,19 +5,25 @@ import subprocess
 import time
 from tqdm import tqdm  # pip install tqdm
 
-# Adjust these if needed
 HI4D_ROOT = r"D:\Hi4D"
 REPO_ROOT = r"C:\TuDelft\Thesis\dmytro-2025\smplx_repo"
 PYTHON_EXE = r"C:\TuDelft\Thesis\dmytro-2025\.venv_py10\Scripts\python.exe"
 TEMPLATE_CFG = os.path.join(REPO_ROOT, "config_files", "smpl2smplx_template.yaml")
 TMP_CFG_DIR = os.path.join(REPO_ROOT, "config_files", "tmp_hi4d")
 
-MAX_PROCESSES = 6
+MAX_PROCESSES = 3
 
 
 def find_action_folders(root):
-    pattern = os.path.join(root, "pair*", "*", "smpl_obj")
-    return sorted(glob.glob(pattern))
+    all_paths = []
+
+    for i in range(12, 14):   # 01 to 19
+        pair_name = f"pair{i:02d}"   # zero-padded (01, 02, ..., 19)
+        pattern = os.path.join(root, pair_name, "*", "smpl_obj")
+        all_paths.extend(glob.glob(pattern))
+
+    print(all_paths)
+    return sorted(all_paths)
 
 
 def write_tmp_cfg(action_smpl_obj, out_folder, idx):
@@ -49,8 +55,8 @@ def main():
         out_files = [f for f in os.listdir(out_folder) if f.endswith(".pkl")]
 
         # treat folder as done only if all frames converted
-        if len(out_files) >= len(in_files) and len(in_files) > 0:
-            continue
+        # if len(out_files) >= len(in_files) and len(in_files) > 0:
+        #     continue
 
         cfg_path = write_tmp_cfg(smpl_obj, out_folder, idx)
         jobs.append((smpl_obj, cfg_path))

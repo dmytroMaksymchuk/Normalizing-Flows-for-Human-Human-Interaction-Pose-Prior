@@ -13,9 +13,9 @@ from src.utils.utils import export_pair_obj
 def main():
     device = "cuda" if torch.cuda.is_available() else "cpu"
 
-    vposer_dir = r"../../vposer/V02_05"
+    vposer_dir = r"../../../vposer/V02_05"
     smplx_npz = r"../../smplx_repo/models/smplx/SMPLX_NEUTRAL.npz"
-    out_vis_dir = r"./output/cinn_betas_vis"
+    out_vis_dir = r"../output/cinn_betas_vis"
 
     # Load frozen VPoser
     vp, ps = load_model(
@@ -100,7 +100,7 @@ def main():
     epochs = 100
     lambda_sym = 1.0
     best_val_loss = float("inf")
-    best_model_path = "./output/trained_models/cinn_betas_best.pt"
+    best_model_path = "../output/trained_models/cinn_betas_best.pt"
 
     print("=" * 60)
     print("Training Conditional Reaction Prior (cINN)")

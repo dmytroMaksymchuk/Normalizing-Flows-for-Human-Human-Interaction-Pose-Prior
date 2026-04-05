@@ -139,7 +139,7 @@ def main():
     smplx_npz = r"../../../smplx_repo/models/smplx/SMPLX_NEUTRAL.npz"
     hi4d_root = r"D:/Hi4D_fixed"
     cinn_ckpt_path = r"../../../train/output/trained_models/cinn_best.pt"
-    out_vis_dir = r"../../../trying/output/BEV_refine_simultaneous"
+    out_vis_dir = r"../../output/BEV_refine_simultaneous"
 
     # Load Models
     vp, _ = load_model(

@@ -1,14 +1,9 @@
-"""
-BEV NPZ → SMPL OBJ → SMPLX PKL → SMPLX NPZ
-Combined pipeline: runs all three conversion steps end-to-end.
-"""
-
-import os
 import glob
+import os
 import pickle
 import subprocess
-import tempfile
 from pathlib import Path
+from collections import defaultdict
 
 import numpy as np
 import torch
@@ -18,48 +13,79 @@ from tqdm import tqdm
 
 # ── Config ────────────────────────────────────────────────────────────────────
 
-BEV_OUTPUT_FOLDER  = r"D:\Hi4D\pair00\hug00\bev_test\bev_out"                    # raw BEV .npz files
-SMPL_MODEL_FOLDER  = r"C:\TuDelft\Thesis\dmytro-2025\smplx_repo\models"
-OBJ_OUTPUT_FOLDER  = r"D:\Hi4D\pair00\hug00\bev_test\obj"      # Stage 1 output (OBJ)
-SMPLX_PKL_FOLDER   = r"D:\Hi4D\pair00\hug00\bev_test\smplx" # Stage 2 output (PKL)
-SMPLX_NPZ_FOLDER   = r"D:\Hi4D\pair00\hug00\bev_test\smplx_npz"  # Stage 3 output (NPZ)
+DATASET_ROOT       = r"D:\Hi4D\pair00"
+SMPL_MODEL_FOLDER  = r"C:\TuDelft\Thesis\dmytro-2025\external\smplx_repo\models"
 
-REPO_ROOT          = r"C:\TuDelft\Thesis\dmytro-2025\smplx_repo"
+REPO_ROOT          = r"C:\TuDelft\Thesis\dmytro-2025\external\smplx_repo"
 PYTHON_EXE         = r"C:\TuDelft\Thesis\dmytro-2025\.venv_py10\Scripts\python.exe"
 TEMPLATE_CFG       = os.path.join(REPO_ROOT, "config_files", "smpl2smplx_template.yaml")
+
+# Optional filters
+ONLY_CATEGORIES = ["hug00"]
+ONLY_CAMERAS = ["4", "52"]
 
 device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 smpl_model_path = os.path.join(SMPL_MODEL_FOLDER, "smpl", "SMPL_NEUTRAL.pkl")
 
 
+# ── Discovery ─────────────────────────────────────────────────────────────────
+
+def discover_runs(root: Path):
+    runs = []
+    for bev_dir in sorted(root.glob("*/bev_test/*/bev_out")):
+        if not bev_dir.is_dir():
+            continue
+        if not any(bev_dir.glob("*.npz")):
+            continue
+
+        camera_id = bev_dir.parent.name
+        category = bev_dir.parent.parent.parent.name
+
+        if ONLY_CATEGORIES and category not in ONLY_CATEGORIES:
+            continue
+        if ONLY_CAMERAS and camera_id not in ONLY_CAMERAS:
+            continue
+
+        runs.append((category, camera_id))
+    return runs
+
+
+def get_paths(category: str, camera_id: str):
+    base = Path(DATASET_ROOT) / category / "bev_test" / camera_id
+    return {
+        "bev_out": base / "bev_out",
+        "obj": base / "obj",
+        "smplx": base / "smplx",
+        "smplx_npz": base / "smplx_npz",
+    }
 
 
 # ── Stage 1: BEV NPZ → SMPL OBJ ──────────────────────────────────────────────
 
-def process_bev_npz(npz_path: str):
+def process_bev_npz(npz_path: str, out_dir: str):
     data = np.load(npz_path, allow_pickle=True)
     results = data["results"].item()
 
-    out_dir = OBJ_OUTPUT_FOLDER
     os.makedirs(out_dir, exist_ok=True)
     frame_name = os.path.splitext(os.path.basename(npz_path))[0]
 
-    thetas    = torch.tensor(results["smpl_thetas"], dtype=torch.float32, device=device)  # (N, 72)
-    betas     = torch.tensor(results["smpl_betas"],  dtype=torch.float32, device=device)[:, :10]
-    cam_trans = torch.tensor(results["cam_trans"],   dtype=torch.float32, device=device)  # (N, 3)
+    thetas = torch.tensor(results["smpl_thetas"], dtype=torch.float32, device=device)
+    betas = torch.tensor(results["smpl_betas"], dtype=torch.float32, device=device)[:, :10]
+    cam_trans = torch.tensor(results["cam_trans"], dtype=torch.float32, device=device)
 
     N = thetas.shape[0]
     global_orient = thetas[:, :3]
-    body_pose     = thetas[:, 3:]
+    body_pose = thetas[:, 3:]
 
     smpl_local = SMPL(model_path=smpl_model_path, gender="neutral", batch_size=N).to(device)
     smpl_out = smpl_local(
         betas=betas,
         global_orient=global_orient.view(N, 1, 3),
         body_pose=body_pose.view(N, 23, 3),
-        transl=cam_trans,
+        transl=cam_trans.view(N, 3),
         pose2rot=True,
     )
+
     verts_all = smpl_out.vertices.detach().cpu().numpy()
     faces = smpl_local.faces
 
@@ -70,33 +96,79 @@ def process_bev_npz(npz_path: str):
     ], dtype=np.float32)
 
     for i in range(N):
-        verts_rotated = verts_all[i] @ R_x180.T  # (6890, 3)
+        verts_rotated = verts_all[i] @ R_x180.T
         mesh = trimesh.Trimesh(vertices=verts_rotated, faces=faces, process=False)
         mesh.export(os.path.join(out_dir, f"{frame_name}_person{i}.obj"))
 
 
-def stage1_bev_to_obj():
-    print("\n=== Stage 1: BEV NPZ → SMPL OBJ ===")
-    npz_files = glob.glob(os.path.join(BEV_OUTPUT_FOLDER, "**", "*.npz"), recursive=True)
+def process_bev_npz_verts_from_BEV(npz_path: str, out_dir: str):
+    data = np.load(npz_path, allow_pickle=True)
+    results = data["results"].item()
+
+    os.makedirs(out_dir, exist_ok=True)
+    frame_name = os.path.splitext(os.path.basename(npz_path))[0]
+
+    verts_all = results["verts"]
+    cam_trans = results["cam_trans"]
+    verts_all += cam_trans[:, None, :]
+
+    smpl_model = SMPL(
+        model_path=smpl_model_path,
+        gender="neutral",
+        batch_size=1,
+    ).to(device)
+
+    faces = smpl_model.faces
+    if hasattr(faces, "cpu"):
+        faces = faces.cpu().numpy()
+    faces = np.asarray(faces, dtype=np.int64)
+
+    if hasattr(verts_all, "cpu"):
+        verts_all = verts_all.cpu().numpy()
+
+    R_x180 = np.array([
+        [1, 0, 0],
+        [0, -1, 0],
+        [0, 0, -1],
+    ], dtype=np.float32)
+
+    verts_all = verts_all @ R_x180.T
+
+    for i in range(len(verts_all)):
+        mesh = trimesh.Trimesh(vertices=verts_all[i], faces=faces, process=False)
+        mesh.export(os.path.join(out_dir, f"{frame_name}_person{i}.obj"))
+
+
+def stage1_bev_to_obj(category: str, camera_id: str):
+    paths = get_paths(category, camera_id)
+    bev_output_folder = paths["bev_out"]
+    obj_output_folder = paths["obj"]
+
+    print(f"\n=== Stage 1: BEV NPZ → SMPL OBJ [{category} / camera {camera_id}] ===")
+    npz_files = glob.glob(os.path.join(str(bev_output_folder), "**", "*.npz"), recursive=True)
     print(f"Found {len(npz_files)} BEV NPZ files")
-    for npz_path in tqdm(sorted(npz_files)):
+    for npz_path in tqdm(sorted(npz_files), desc=f"stage1 {category} cam {camera_id}"):
         try:
-            process_bev_npz(npz_path)
+            process_bev_npz_verts_from_BEV(npz_path, str(obj_output_folder))
         except Exception as e:
             print(f"Failed {npz_path}: {e}")
 
 
 # ── Stage 2: SMPL OBJ → SMPLX PKL (via transfer_model) ──────────────────────
 
-def stage2_smpl_to_smplx():
-    print("\n=== Stage 2: SMPL OBJ → SMPLX PKL ===")
-    os.makedirs(SMPLX_PKL_FOLDER, exist_ok=True)
+def stage2_smpl_to_smplx(category: str, camera_id: str):
+    paths = get_paths(category, camera_id)
+    obj_output_folder = paths["obj"]
+    smplx_pkl_folder = paths["smplx"]
 
-    cfg_path = os.path.join(REPO_ROOT, "config_files", "smpl2smplx_bev.yaml")
+    print(f"\n=== Stage 2: SMPL OBJ → SMPLX PKL [{category} / camera {camera_id}] ===")
+    os.makedirs(smplx_pkl_folder, exist_ok=True)
+
+    cfg_path = os.path.join(REPO_ROOT, "config_files", f"smpl2smplx_{category}_cam{camera_id}.yaml")
     with open(TEMPLATE_CFG, "r") as f:
         txt = f.read()
-    txt = txt.replace("__DATA_FOLDER__",   OBJ_OUTPUT_FOLDER.replace("\\", "/"))
-    txt = txt.replace("__OUTPUT_FOLDER__", SMPLX_PKL_FOLDER.replace("\\", "/"))
+    txt = txt.replace("__DATA_FOLDER__", str(obj_output_folder).replace("\\", "/"))
+    txt = txt.replace("__OUTPUT_FOLDER__", str(smplx_pkl_folder).replace("\\", "/"))
     with open(cfg_path, "w") as f:
         f.write(txt)
 
@@ -106,8 +178,7 @@ def stage2_smpl_to_smplx():
         check=True,
     )
 
-    import pickle
-    pkls = sorted(Path(SMPLX_PKL_FOLDER).glob("*.pkl"))
+    pkls = sorted(Path(smplx_pkl_folder).glob("*.pkl"))
     for p in pkls[:4]:
         with open(p, "rb") as f:
             d = pickle.load(f)
@@ -144,8 +215,7 @@ def extract_person_from_data(data, idx=None):
     transl = data["transl"]
     betas = data["betas"]
 
-    # Case A: single-person PKL
-    if body_pose.ndim == 2:   # (21, 3)
+    if body_pose.ndim == 2:
         return (
             body_pose,
             global_orient.reshape(3),
@@ -153,8 +223,7 @@ def extract_person_from_data(data, idx=None):
             betas.reshape(-1),
         )
 
-    # Case B: batched PKL duplicated for every output file
-    if body_pose.ndim == 3:   # (B, 21, 3)
+    if body_pose.ndim == 3:
         if idx is None:
             raise ValueError("Need batch index for batched PKL")
         return (
@@ -167,12 +236,16 @@ def extract_person_from_data(data, idx=None):
     raise ValueError(f"Unexpected body_pose shape: {body_pose.shape}")
 
 
-def stage3_pkl_to_npz():
-    print("\n=== Stage 3: SMPLX PKL → SMPLX NPZ ===")
-    out_dir = Path(SMPLX_NPZ_FOLDER)
+def stage3_pkl_to_npz(category: str, camera_id: str):
+    paths = get_paths(category, camera_id)
+    smplx_pkl_folder = paths["smplx"]
+    smplx_npz_folder = paths["smplx_npz"]
+
+    print(f"\n=== Stage 3: SMPLX PKL → SMPLX NPZ [{category} / camera {camera_id}] ===")
+    out_dir = Path(smplx_npz_folder)
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    pkls = sorted(Path(SMPLX_PKL_FOLDER).glob("*.pkl"))
+    pkls = sorted(Path(smplx_pkl_folder).glob("*.pkl"))
     print(f"Found {len(pkls)} pkl files")
     if not pkls:
         return
@@ -185,12 +258,9 @@ def stage3_pkl_to_npz():
     sample_shape = loaded[0][1]["body_pose"].shape
     batched_mode = (len(sample_shape) == 3)
 
-    from collections import defaultdict
     frame_map = defaultdict(list)
 
     if batched_mode:
-        # Every PKL may be identical and contain the full batch.
-        # We trust sorted filenames to match batch row order.
         batch_size = loaded[0][1]["body_pose"].shape[0]
         if batch_size != len(loaded):
             print(
@@ -235,7 +305,7 @@ def stage3_pkl_to_npz():
     saved, skipped = 0, 0
 
     for frame_name, people in sorted(frame_map.items()):
-        people = sorted(people, key=lambda x: x[0])  # sort by person id
+        people = sorted(people, key=lambda x: x[0])
 
         if len(people) < 2:
             print(f"[WARN] Skipping {frame_name}: only {len(people)} person(s)")
@@ -245,25 +315,49 @@ def stage3_pkl_to_npz():
         out_path = out_dir / f"{frame_name}.npz"
         np.savez_compressed(
             out_path,
-            body_pose=np.stack([x[1] for x in people]),       # (N, 21, 3)
-            global_orient=np.stack([x[2] for x in people]),   # (N, 3)
-            transl=np.stack([x[3] for x in people]),          # (N, 3)
-            betas=np.stack([x[4] for x in people]),           # (N, 10) usually
+            body_pose=np.stack([x[1] for x in people]),
+            global_orient=np.stack([x[2] for x in people]),
+            transl=np.stack([x[3] for x in people]),
+            betas=np.stack([x[4] for x in people]),
         )
         saved += 1
 
     print(f"Done: {saved} frames saved, {skipped} skipped → {out_dir}")
 
 
-
-
 # ── Entry point ───────────────────────────────────────────────────────────────
 
 def main():
-    # stage1_bev_to_obj()
-    # stage2_smpl_to_smplx()
-    stage3_pkl_to_npz()
-    print("\nDone! Final output: ", Path(SMPLX_NPZ_FOLDER) / "bev_smplx.npz")
+    root = Path(DATASET_ROOT)
+    runs = discover_runs(root)
+
+    if not runs:
+        print(f"No category/camera BEV outputs found under: {root}")
+        print("Expected structure: {DATASET_ROOT}/{category}/bev_test/{camera_id}/bev_out/*.npz")
+        return
+
+    print(f"Discovered {len(runs)} run(s):")
+    for category, camera_id in runs:
+        print(f"  - {category} / camera {camera_id}")
+
+    failures = []
+    for category, camera_id in runs:
+        try:
+            # stage1_bev_to_obj(category, camera_id)
+            # stage2_smpl_to_smplx(category, camera_id)
+            stage3_pkl_to_npz(category, camera_id)
+            print(f"\nDone run: {category} / camera {camera_id}")
+            print(f"Final output: {get_paths(category, camera_id)['smplx_npz']}")
+        except Exception as e:
+            print(f"\n[ERROR] Run failed: {category} / camera {camera_id} -> {e}")
+            failures.append((category, camera_id))
+
+    print("\n=== Summary ===")
+    print(f"Succeeded: {len(runs) - len(failures)}/{len(runs)}")
+    if failures:
+        print("Failed runs:")
+        for category, camera_id in failures:
+            print(f"  - {category} / camera {camera_id}")
 
 
 if __name__ == "__main__":

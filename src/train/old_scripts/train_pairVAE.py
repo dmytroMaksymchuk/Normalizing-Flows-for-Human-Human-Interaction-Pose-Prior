@@ -13,7 +13,7 @@ from src.utils.utils import export_pair_obj
 def main():
     device = "cuda" if torch.cuda.is_available() else "cpu"
 
-    vposer_dir = r"../../vposer/V02_05"  # VPoser model folder with snapshots/
+    vposer_dir = r"../../../vposer/V02_05"  # VPoser model folder with snapshots/
     smplx_npz = r"../../smplx_repo/models/smplx/SMPLX_NEUTRAL.npz"
     out_vis_dir = r"./debug_exports_all"
 

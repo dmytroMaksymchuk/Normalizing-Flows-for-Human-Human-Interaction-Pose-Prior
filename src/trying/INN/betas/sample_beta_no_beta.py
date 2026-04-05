@@ -158,12 +158,12 @@ def main():
     device = "cuda" if torch.cuda.is_available() else "cpu"
 
     # ----- Paths -----
-    vposer_dir = r"../../../vposer/V02_05"
+    vposer_dir = r"../../../../vposer/V02_05"
     smplx_npz = r"../../../smplx_repo/models/smplx/SMPLX_NEUTRAL.npz"
     hi4d_root = r"D:/Hi4D_fixed"
     ckpt_no_betas = r"../../train/output/trained_models/cinn_best.pt"
     ckpt_with_betas = r"../../train/output/trained_models/cinn_betas_best.pt"
-    out_vis_dir = r"../output/cinn_beta_sensitivity_test"
+    out_vis_dir = r"../../output/cinn_beta_sensitivity_test"
     os.makedirs(out_vis_dir, exist_ok=True)
 
     # Reproducibility for the z_base sampling

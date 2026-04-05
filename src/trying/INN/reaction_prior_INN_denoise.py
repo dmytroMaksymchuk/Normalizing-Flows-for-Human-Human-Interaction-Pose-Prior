@@ -6,8 +6,8 @@ from human_body_prior.tools.model_loader import load_model
 from human_body_prior.models.vposer_model import VPoser
 from human_body_prior.body_model.body_model import BodyModel
 
-from models.INN_dualhuman.reaction_prior import ReactionPrior
-from models.INN_dualhuman.reaction_prior_inn import ReactionPrior as ReactionPriorINN
+from models.INN_dualhuman.dualhuman_prior import ReactionPrior
+from models.CINN.cinn_prior import ReactionPrior as ReactionPriorINN
 from src.utils.utils import export_single_pair_obj
 from src.trying.INN.sample_test_cINN import build_test_dataloaders
 

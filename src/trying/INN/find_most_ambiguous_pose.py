@@ -5,7 +5,7 @@ from sklearn.cluster import KMeans
 from human_body_prior.body_model.body_model import BodyModel
 from human_body_prior.models.vposer_model import VPoser
 from human_body_prior.tools.model_loader import load_model
-from models.INN_dualhuman.cinn_prior import ReactionPrior
+from models.CINN.cinn_prior import ReactionPrior
 from trying.INN.reaction_prior_recreation import build_test_dataloaders
 
 def get_frame_key(sample, fallback_idx: int):

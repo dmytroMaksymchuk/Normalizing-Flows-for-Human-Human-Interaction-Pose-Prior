@@ -13,9 +13,9 @@ from src.utils.utils import export_pair_obj
 def main():
     device = "cuda" if torch.cuda.is_available() else "cpu"
 
-    vposer_dir = r"../../vposer/V02_05"
+    vposer_dir = r"../../../vposer/V02_05"
     smplx_npz = r"../../smplx_repo/models/smplx/SMPLX_NEUTRAL.npz"
-    out_vis_dir = r"./output/debug_dual_human"
+    out_vis_dir = r"../output/debug_dual_human"
 
     # Load frozen VPoser
     vp, ps = load_model(
@@ -104,7 +104,7 @@ def main():
     lambda_sym = 1.0
 
     best_val_loss = float("inf")
-    best_model_path = "output/trained_models/dual_human_best.pt"
+    best_model_path = "../output/trained_models/dual_human_best.pt"
 
     for ep in range(epochs):
         # ----- TRAIN -----
