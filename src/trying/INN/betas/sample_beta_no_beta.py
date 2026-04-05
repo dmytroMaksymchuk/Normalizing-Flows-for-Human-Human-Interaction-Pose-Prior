@@ -7,8 +7,8 @@ from human_body_prior.tools.model_loader import load_model
 from human_body_prior.models.vposer_model import VPoser
 from human_body_prior.body_model.body_model import BodyModel
 
-from models.INN_dualhuman.cinn_prior import ReactionPrior
-from models.INN_dualhuman.cinn_betas_prior import ReactionPrior as ReactionPriorBetas
+from models.CINN.cinn_prior import ReactionPrior
+from models.CINN.cinn_betas_prior import ReactionPrior as ReactionPriorBetas
 
 from src.utils.utils import export_single_pair_obj
 

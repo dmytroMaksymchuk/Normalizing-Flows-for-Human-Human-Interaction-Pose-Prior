@@ -81,6 +81,4 @@ output/
 
 src/toy/
 
-smplify-x/
-smplx_repo/
-src/images
+external/

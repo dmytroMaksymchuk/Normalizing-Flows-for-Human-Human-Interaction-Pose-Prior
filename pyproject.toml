@@ -7,12 +7,18 @@ requires-python = ">=3.12"
 dependencies = [
     "jupyter>=1.1.1",
     "matplotlib>=3.10.8",
-    "numpy>=2.3.5",
+    "numpy<2.0",
     "scipy>=1.16.3",
     "trimesh>=4.10.1",
     "chumpy",
     "human-body-prior",
     "open3d>=0.19.0",
+    "pytorch-lightning>=2.6.1",
+    "h5py>=3.16.0",
+    "imgaug>=0.4.0",
+    "smplx>=0.1.28",
+    "cython>=3.2.4",
+    "simple-romp==1.1.4",
 ]
 
 [tool.uv]

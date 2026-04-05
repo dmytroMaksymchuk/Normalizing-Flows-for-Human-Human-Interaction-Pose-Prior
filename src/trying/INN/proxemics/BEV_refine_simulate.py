@@ -1,13 +1,11 @@
-import numpy as np
 import torch
 from torch import optim
 
-from data_loader.Hi4D_Dataloader import Hi4DMultiSequence
 from human_body_prior.tools.model_loader import load_model
 from human_body_prior.models.vposer_model import VPoser
 from human_body_prior.body_model.body_model import BodyModel
 
-from models.INN_dualhuman.cinn_prior import ReactionPrior
+from models.CINN.cinn_prior import ReactionPrior
 from src.utils.utils import export_single_pair_obj
 from src.trying.INN.sample_test_cINN import build_test_dataloaders
 
@@ -137,11 +135,11 @@ def main():
     device = "cuda" if torch.cuda.is_available() else "cpu"
 
     # Paths
-    vposer_dir = r"../../../vposer/V02_05"
+    vposer_dir = r"../../../../vposer/V02_05"
     smplx_npz = r"../../../smplx_repo/models/smplx/SMPLX_NEUTRAL.npz"
     hi4d_root = r"D:/Hi4D_fixed"
-    cinn_ckpt_path = r"../../train/output/trained_models/cinn_best.pt"
-    out_vis_dir = r"../output/BEV_refine_simultaneous"
+    cinn_ckpt_path = r"../../../train/output/trained_models/cinn_best.pt"
+    out_vis_dir = r"../../../trying/output/BEV_refine_simultaneous"
 
     # Load Models
     vp, _ = load_model(
