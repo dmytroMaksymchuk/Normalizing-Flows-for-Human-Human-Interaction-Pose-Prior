@@ -1,0 +1,81 @@
+_wandb:
+    value:
+        cli_version: 0.25.1
+        e:
+            iz64dx3ha8lgc8df7nprp0sh27f35cr9:
+                codePath: src\train\train_cinn.py
+                codePathLocal: train_cinn.py
+                cpu_count: 8
+                cpu_count_logical: 16
+                cudaVersion: "12.8"
+                disk:
+                    /:
+                        total: "999556489216"
+                        used: "873590427648"
+                email: dmytro.maximchuk@gmail.com
+                executable: C:\TU_Delft\Thesis\dmytro-2025\.venv\Scripts\python.exe
+                git:
+                    commit: dc2863ecab741fc66994e971abcfa1b6a6d17a1e
+                    remote: git@gitlab.ewi.tudelft.nl:in5000/petr-kellnhofer/dmytro-2025.git
+                gpu: NVIDIA GeForce RTX 3060 Ti
+                gpu_count: 1
+                gpu_nvidia:
+                    - architecture: Ampere
+                      cudaCores: 4864
+                      memoryTotal: "8589934592"
+                      name: NVIDIA GeForce RTX 3060 Ti
+                      uuid: GPU-a3a99df0-b625-809b-deb4-bdd129936b0a
+                host: DESKTOP-CRBM4VH
+                memory:
+                    total: "34265718784"
+                os: Windows-10-10.0.19045-SP0
+                program: C:\TU_Delft\Thesis\dmytro-2025\src\train\train_cinn.py
+                python: CPython 3.12.13
+                root: C:\TU_Delft\Thesis\dmytro-2025\src\train
+                startedAt: "2026-04-06T16:49:42.093195Z"
+                writerId: iz64dx3ha8lgc8df7nprp0sh27f35cr9
+        m: []
+        python_version: 3.12.13
+        t:
+            "2":
+                - 1
+                - 9
+                - 41
+                - 103
+            "3":
+                - 13
+            "4": 3.12.13
+            "5": 0.25.1
+            "8":
+                - 3
+            "12": 0.25.1
+            "13": windows-amd64
+batch_size:
+    value: 256
+exclude_patterns:
+    value: []
+hi4d_root:
+    value: E:\TUDelft\Thesis\Hi4D
+hidden_dim:
+    value: 64
+include_patterns:
+    value:
+        - smplx*.npz
+lambda_sym:
+    value: 1
+latentD:
+    value: 32
+lr:
+    value: 0.0001
+n_layers:
+    value: 12
+num_workers:
+    value: 0
+seed:
+    value: 13
+test_ratio:
+    value: 0.1
+val_ratio:
+    value: 0.1
+window_size:
+    value: 16

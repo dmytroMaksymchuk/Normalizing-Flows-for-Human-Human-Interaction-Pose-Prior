@@ -25,46 +25,39 @@ class AffineCouplingLayer(nn.Module):
         self.dim = dim
         self.condition_dim = condition_dim
 
-        # The mask decides which part of the input stays unchanged
         if mask is None:
             mask = torch.zeros(dim)
-            mask[::2] = 1  # alternate [1, 0, 1, 0, ...]
+            mask[::2] = 1
         self.register_buffer('mask', mask)
 
-        # Networks now take both masked input AND condition
         input_dim = dim + condition_dim
 
-        self.scale_net = nn.Sequential(
-            nn.Linear(input_dim, hidden_dim),
-            nn.ReLU(),
-            nn.Linear(hidden_dim, hidden_dim),
-            nn.ReLU(),
-            nn.Linear(hidden_dim, dim),
-            nn.Tanh()  # to keep scale values small
+        self.st_net = ConditionedMLP(
+            in_dim=dim,
+            hidden_dim=hidden_dim,
+            out_dim=2 * dim,
+            condition_dim=condition_dim,
         )
 
-        self.translate_net = nn.Sequential(
-            nn.Linear(input_dim, hidden_dim),
-            nn.ReLU(),
-            nn.Linear(hidden_dim, hidden_dim),
-            nn.ReLU(),
-            nn.Linear(hidden_dim, dim)
-        )
+        # self.scaling_factor = nn.Parameter(torch.zeros(dim))
 
     def forward(self, x, c):
-        """
-        x: [B, dim] - the variable to transform
-        c: [B, condition_dim] - the conditioning variable
-        """
-        # Split input into two parts
         x1 = x * self.mask
         x2 = x * (1 - self.mask)
 
-        # Concatenate frozen part with condition
-        net_input = torch.cat([x1, c], dim=-1)
+        # net_input = torch.cat([x1, c], dim=-1)
 
-        s = self.scale_net(net_input) * (1 - self.mask)
-        t = self.translate_net(net_input) * (1 - self.mask)
+        # st = self.st_net(net_input) #no FILM
+        st = self.st_net(x1, c) #with FILM
+        s, t = st.chunk(2, dim=-1)
+
+        # LSF scaling
+        # s_fac = self.scaling_factor.exp().view(1, -1)
+        # s = torch.tanh(s / s_fac) * s_fac
+        s = torch.tanh(s) # no lsf
+
+        s = s * (1 - self.mask)
+        t = t * (1 - self.mask)
 
         y1 = x1
         y2 = x2 * torch.exp(s) + t
@@ -74,17 +67,20 @@ class AffineCouplingLayer(nn.Module):
         return y, log_det_jacobian
 
     def inverse(self, y, c):
-        """
-        Inverse transformation, also conditioned on c.
-        """
         y1 = y * self.mask
         y2 = y * (1 - self.mask)
 
-        # Concatenate frozen part with condition
-        net_input = torch.cat([y1, c], dim=-1)
+        # net_input = torch.cat([y1, c], dim=-1)
 
-        s = self.scale_net(net_input) * (1 - self.mask)
-        t = self.translate_net(net_input) * (1 - self.mask)
+        #st = self.st_net(net_input) #no FILM
+        st = self.st_net(y1, c) #with FILM
+        s, t = st.chunk(2, dim=-1)
+
+        s_fac = self.scaling_factor.exp().view(1, -1)
+        s = torch.tanh(s / s_fac) * s_fac
+
+        s = s * (1 - self.mask)
+        t = t * (1 - self.mask)
 
         x1 = y1
         x2 = (y2 - t) * torch.exp(-s)
@@ -93,6 +89,68 @@ class AffineCouplingLayer(nn.Module):
         log_det_jacobian = -torch.sum(s, dim=1)
         return x, log_det_jacobian
 
+class Permutation(nn.Module):
+    def __init__(self, dim, perm=None):
+        super().__init__()
+        if perm is None:
+            perm = torch.randperm(dim)
+        self.register_buffer("perm", perm)
+        self.register_buffer("inv_perm", torch.argsort(perm))
+
+    def forward(self, x, c=None):
+        y = x[:, self.perm]
+        log_det = torch.zeros(x.shape[0], device=x.device, dtype=x.dtype)
+        return y, log_det
+
+    def inverse(self, y, c=None):
+        x = y[:, self.inv_perm]
+        log_det = torch.zeros(y.shape[0], device=y.device, dtype=y.dtype)
+        return x, log_det
+
+
+class ActNorm(nn.Module):
+    def __init__(self, dim):
+        super().__init__()
+        self.log_scale = nn.Parameter(torch.zeros(dim))
+        self.bias      = nn.Parameter(torch.zeros(dim))
+        self.initialized = False
+
+    def forward(self, x, c=None):
+        if not self.initialized:
+            self.bias.data      = -x.mean(0)
+            self.log_scale.data = -x.std(0).log()
+            self.initialized    = True
+        y = (x + self.bias) * self.log_scale.exp()
+        log_det = self.log_scale.sum().expand(x.shape[0])
+        return y, log_det
+
+    def inverse(self, y, c=None):
+        x = y * (-self.log_scale).exp() - self.bias
+        log_det = -self.log_scale.sum().expand(y.shape[0])
+        return x, log_det
+
+class FiLMLayer(nn.Module):
+    def __init__(self, hidden_dim, condition_dim):
+        super().__init__()
+        self.fc = nn.Linear(condition_dim, 2 * hidden_dim)
+
+    def forward(self, h, c):
+        gamma, beta = self.fc(c).chunk(2, dim=-1)
+        return h * (1 + gamma) + beta
+
+class ConditionedMLP(nn.Module):
+    def __init__(self, in_dim, hidden_dim, out_dim, condition_dim):
+        super().__init__()
+        self.fc1 = nn.Linear(in_dim, hidden_dim)
+        self.film1 = FiLMLayer(hidden_dim, condition_dim)
+        self.fc2 = nn.Linear(hidden_dim, hidden_dim)
+        self.film2 = FiLMLayer(hidden_dim, condition_dim)
+        self.fc3 = nn.Linear(hidden_dim, out_dim)
+
+    def forward(self, x, c):
+        h = F.elu(self.film1(self.fc1(x), c))
+        h = F.elu(self.film2(self.fc2(h), c))
+        return self.fc3(h)
 
 class RealNVP(nn.Module):
     """
@@ -104,18 +162,25 @@ class RealNVP(nn.Module):
     Base distribution: z ~ N(0, I)
     """
 
-    def __init__(self, dim, condition_dim, hidden_dim, n_layers):
+    def __init__(self, dim, condition_dim, hidden_dim, n_layers, seed=13):
         super().__init__()
         self.dim = dim
         self.condition_dim = condition_dim
         self.layers = nn.ModuleList()
 
+        g = torch.Generator().manual_seed(seed)
+
         for i in range(n_layers):
             mask = torch.zeros(dim)
             mask[i % 2::2] = 1  # alternate which dim is frozen/active
+            self.layers.append(ActNorm(dim))
             self.layers.append(
                 AffineCouplingLayer(dim, condition_dim, hidden_dim, mask)
             )
+
+            if i < n_layers - 1:
+                perm = torch.randperm(dim, generator=g)
+                self.layers.append(Permutation(dim, perm))
 
     def forward(self, x, c):
         """
@@ -146,7 +211,7 @@ class RealNVP(nn.Module):
           x: [B, dim] - reconstructed variable
           log_det_sum: [B] - log determinant of Jacobian
         """
-        log_det_sum = 0
+        log_det_sum = torch.zeros(z.shape[0], device=z.device, dtype=z.dtype)
         x = z
         for layer in reversed(self.layers):
             x, log_det = layer.inverse(x, c)

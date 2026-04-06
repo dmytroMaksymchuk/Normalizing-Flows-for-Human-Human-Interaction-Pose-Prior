@@ -1,39 +1,50 @@
 import os
+os.environ["WANDB_DEBUG"] = "true"
+os.environ["WANDB_CORE_DEBUG"] = "true"
+
+hidden_dim = 64
+n_layers = 24
+window_size = 30
+experiment_name = f"film_act-norm_perm_merge_ELU_{hidden_dim}_{n_layers}_window-{window_size}_cinn_proxemics"
+
+import wandb
+run = wandb.init(
+    project="cinn-proxemics",
+    name=experiment_name,
+)
 
 import torch
 import pytorch_lightning as pl
 from pytorch_lightning.callbacks import ModelCheckpoint, EarlyStopping
 from pytorch_lightning.loggers import WandbLogger
 
-from human_body_prior.tools.model_loader import load_model
-from human_body_prior.models.vposer_model import VPoser
-from human_body_prior.body_model.body_model import BodyModel
+from external.human_body_prior.tools.model_loader import load_model
+from external.human_body_prior.models.vposer_model import VPoser
+from external.human_body_prior.body_model.body_model import BodyModel
 
 from CINN.datamodule import Hi4DDataModule
 from CINN.cinn_proxemics_module import CINNProxemicsModule
 from callbacks.visualization import VisualizationCallback
 
-VPOSER_DIR  = r"../../vposer/V02_05"
-SMPLX_NPZ   = r"../../smplx_repo/models/smplx/SMPLX_NEUTRAL.npz"
-HI4D_ROOT   = r"D:/Hi4D_fixed"
+os.environ["WANDB__SERVICE_WAIT"] = "300"
+
+VPOSER_DIR  = r"../../external/vposer/V02_05"
+SMPLX_NPZ   = r"../../external/smplx_repo/models/smplx/SMPLX_NEUTRAL.npz"
+HI4D_ROOT   = r"E:\TUDelft\Thesis\Hi4D"
 OUT_VIS_DIR = r"./output/debug_CINN_proxemics"
-CKPT_DIR    = r"./output/trained_models/cinn_proxemics"
+CKPT_DIR    = f"./output/trained_models/cinn_proxemics/{experiment_name}"
+os.makedirs(CKPT_DIR, exist_ok=True)
+
+SEED = 13
 
 
-
-
-EXCLUDE = (
-    "pair10/argue10/smplx_npz/*.npz",
-    "pair13/*/smplx_npz/*.npz",
-    "pair17/*/smplx_npz/*.npz",
-    "pair23/highfive23/smplx_npz/*.npz",
-    "pair23/leg23/smplx_npz/*.npz",
-)
+EXCLUDE = ()
 torch.set_float32_matmul_precision("medium")
 
 
 def main():
     device = "cuda" if torch.cuda.is_available() else "cpu"
+    print(f"Using device: {device}")
 
     os.makedirs(CKPT_DIR, exist_ok=True)
     os.makedirs(OUT_VIS_DIR, exist_ok=True)
@@ -45,14 +56,13 @@ def main():
     )
     vp = vp.to(device)
 
-    # bm = BodyModel(bm_fname=SMPLX_NPZ, num_betas=16, num_expressions=None).to("cpu")
-
     dm = Hi4DDataModule(
         hi4d_root=HI4D_ROOT,
         batch_size=256,
         exclude_patterns=EXCLUDE,
         num_workers=0,
-        seed=13,
+        seed=SEED,
+        window_size=window_size,
     )
     dm.setup()
 
@@ -64,8 +74,8 @@ def main():
         lr=1e-4,
         lambda_sym=1.0,
         latentD=int(vp.latentD),
-        hidden_dim=256,
-        n_layers=8,
+        hidden_dim=hidden_dim,
+        n_layers=n_layers,
     )
     module.model.set_translation_stats(trans_mean, trans_std)
 
@@ -78,17 +88,10 @@ def main():
             save_top_k=1,
         ),
         EarlyStopping(monitor="val/loss_total", patience=10, mode="min"),
-        # VisualizationCallback(
-        #     dataset=dm.train_ds.dataset,
-        #     bm=bm,
-        #     out_dir=OUT_VIS_DIR,
-        #     every_n_epochs=10,
-        # ),
     ]
 
     wandb_logger = WandbLogger(
-        project="cinn-proxemics",
-        name="03-03-first-run",  # optional human-readable run name
+        experiment=run,
         save_dir=CKPT_DIR,
         log_model="best",  # uploads checkpoints to wandb
     )

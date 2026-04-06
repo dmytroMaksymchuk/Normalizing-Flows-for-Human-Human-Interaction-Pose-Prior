@@ -1,24 +1,52 @@
+import os
+import glob
+import random
 import torch
 import pytorch_lightning as pl
-from torch.utils.data import DataLoader, random_split
+from torch.utils.data import DataLoader, ConcatDataset, Subset
 from data_loader.Hi4D_Dataloader import Hi4DMultiSequence, SMPLX_Interaction
 
 
-def smplx_interaction_collate(batch: list[SMPLX_Interaction]):
-    """Collate a list of SMPLX_Interaction into batched tensors."""
+def smplx_interaction_collate_batch(batch: list):
+    """Collate a list of SMPLXInteraction into batched tensors."""
     return SMPLX_Interaction(
-        poseA    = torch.stack([b.poseA    for b in batch]),
-        poseB    = torch.stack([b.poseB    for b in batch]),
-        goA      = torch.stack([b.goA      for b in batch]).squeeze(1),
-        goB      = torch.stack([b.goB      for b in batch]).squeeze(1),
-        trA      = torch.stack([b.trA      for b in batch]),
-        trB      = torch.stack([b.trB      for b in batch]),
-        betasA   = torch.stack([b.betasA   for b in batch]),
-        betasB   = torch.stack([b.betasB   for b in batch]),
-        frame_id = [b.frame_id for b in batch],
+        poseA=torch.stack([b.poseA for b in batch]),
+        poseB=torch.stack([b.poseB for b in batch]),
+        goA=torch.stack([b.goA for b in batch]).squeeze(1),
+        goB=torch.stack([b.goB for b in batch]).squeeze(1),
+        trA=torch.stack([b.trA for b in batch]),
+        trB=torch.stack([b.trB for b in batch]),
+        betasA=torch.stack([b.betasA for b in batch]),
+        betasB=torch.stack([b.betasB for b in batch]),
+        frame_id=[b.frame_id for b in batch],
     )
 
+
 class Hi4DDataModule(pl.LightningDataModule):
+    """
+    Window-based data module for Hi4D.
+
+    Pipeline:
+      1. Discover all leaf sequence directories under hi4d_root.
+      2. For each sequence, slice its frames into non-overlapping windows
+         of `window_size` frames (partial tail windows are dropped).
+      3. Collect ALL windows from ALL sequences into one list.
+      4. Shuffle the window list with a fixed seed.
+      5. Split the WINDOW list (not frames, not sequences) into
+         train / val / test by ratio.
+
+    This avoids pure random-frame leakage while still giving a large enough
+    pool of test windows even when the total sequence count is small (~100).
+
+    Hi4D directory structure assumed:
+        <hi4d_root>/
+            pair01/
+                hug01/   <-- one sequence
+                talk01/  <-- another sequence
+            pair02/
+                ...
+    """
+
     def __init__(
         self,
         hi4d_root: str,
@@ -27,69 +55,146 @@ class Hi4DDataModule(pl.LightningDataModule):
         val_ratio: float = 0.1,
         test_ratio: float = 0.1,
         seed: int = 42,
-        include_patterns=("*/*/smplx_npz/*.npz",),
-        exclude_patterns=(),
+        window_size: int = 30,          # frames per window (30 = 1 s at 30 fps)
+        include_patterns: tuple = ("smplx*.npz",),
+        exclude_patterns: tuple = (),
     ):
         super().__init__()
         self.save_hyperparameters()
 
+    # ------------------------------------------------------------------
+    # Internals
+    # ------------------------------------------------------------------
+
+    def _discover_sequences(self) -> list:
+        """Return sorted list of leaf sequence directories (pair<N>/<action>/)."""
+        candidates = sorted(glob.glob(
+            os.path.join(self.hparams.hi4d_root, "*", "*")
+        ))
+        seqs = [d for d in candidates if os.path.isdir(d)]
+        if not seqs:
+            raise FileNotFoundError(
+                f"No sequence directories found under {self.hparams.hi4d_root}. "
+                "Expected structure: <root>/pair<N>/<action>/."
+            )
+        return seqs
+
+    def _make_windows(self, seq_ds: torch.utils.data.Dataset) -> list:
+        """
+        Slice a single-sequence dataset into non-overlapping Subset windows.
+        Returns a list of Subset objects, each covering `window_size` frames.
+        The last partial window (if any) is dropped.
+        """
+        W = self.hparams.window_size
+        n = len(seq_ds)
+        windows = []
+        for start in range(0, n - W + 1, W):
+            windows.append(Subset(seq_ds, list(range(start, start + W))))
+        return windows
+
+    # ------------------------------------------------------------------
+    # Setup
+    # ------------------------------------------------------------------
+
     def setup(self, stage=None):
-        ds = Hi4DMultiSequence(
-            hi4d_root=self.hparams.hi4d_root,
-            include_patterns=self.hparams.include_patterns,
-            exclude_patterns=self.hparams.exclude_patterns,
+        # 1. Load one Hi4DMultiSequence per leaf sequence directory
+        seq_dirs = self._discover_sequences()
+        all_windows = []
+
+        for seq_dir in seq_dirs:
+            ds = Hi4DMultiSequence(
+                hi4d_root=seq_dir,
+                include_patterns=self.hparams.include_patterns,
+                exclude_patterns=self.hparams.exclude_patterns,
+            )
+            if len(ds) < self.hparams.window_size:
+                # sequence too short for even one window — skip
+                continue
+            all_windows.extend(self._make_windows(ds))
+
+        # 2. Shuffle the full window list with a fixed seed
+        rng = random.Random(self.hparams.seed)
+        rng.shuffle(all_windows)
+
+        # 3. Split the window list by ratio
+        n = len(all_windows)
+        n_test  = max(1, round(self.hparams.test_ratio  * n))
+        n_val   = max(1, round(self.hparams.val_ratio   * n))
+        n_train = n - n_test - n_val
+
+        assert n_train > 0, (
+            f"Too few windows ({n}) for the requested split ratios."
         )
-        n = len(ds)
-        test_n = int(self.hparams.test_ratio * n)
-        val_n  = int(self.hparams.val_ratio * n)
-        train_n = n - test_n - val_n
-        g = torch.Generator().manual_seed(self.hparams.seed)
-        self.train_ds, self.val_ds, self.test_ds = random_split(
-            ds, [train_n, val_n, test_n], generator=g
+
+        train_windows = all_windows[:n_train]
+        val_windows   = all_windows[n_train : n_train + n_val]
+        test_windows  = all_windows[n_train + n_val :]
+
+        print(
+            f"[Hi4DDataModule] Window split | window_size={self.hparams.window_size} | "
+            f"total_windows={n} | train={n_train}, val={n_val}, test={n_test}"
         )
+        print(
+            f"  → approx frames: train={n_train * self.hparams.window_size}, "
+            f"val={n_val * self.hparams.window_size}, "
+            f"test={n_test * self.hparams.window_size}"
+        )
+
+        # 4. Each split is a ConcatDataset over its window Subsets
+        self.train_ds = ConcatDataset(train_windows)
+        self.val_ds   = ConcatDataset(val_windows)
+        self.test_ds  = ConcatDataset(test_windows)
+
+    # ------------------------------------------------------------------
+    # Translation stats (train split only)
+    # ------------------------------------------------------------------
 
     def compute_translation_stats(self, device="cpu"):
         """
-        Compute per-axis mean and std of d_rel (relative root translation)
-        over the TRAINING set only. Call this after setup() and before fit().
-        Returns mean [3], std [3] on the requested device.
+        Compute per-axis mean and std of d_rel (relative root translation
+        in person-A's local frame) over the TRAINING set only.
+        Call after setup() and before fit().
+        Returns: mean (3,), std (3,) on the requested device.
         """
         from models.CINN.cinn_proxemic_prior import axis_angle_to_matrix
 
-        all_d_rel = []
+        all_drel = []
         loader = DataLoader(
             self.train_ds,
             batch_size=256,
             shuffle=False,
             num_workers=self.hparams.num_workers,
-            collate_fn=smplx_interaction_collate,
+            collate_fn=smplx_interaction_collate_batch,
         )
         with torch.no_grad():
             for batch in loader:
-                trA = batch.trA.reshape(-1, 3)
-                trB = batch.trB.reshape(-1, 3)
-                goA = batch.goA.reshape(-1, 3)
-
-                rot_A = axis_angle_to_matrix(goA)  # [B, 3, 3]
+                trA  = batch.trA.reshape(-1, 3)
+                trB  = batch.trB.reshape(-1, 3)
+                goA  = batch.goA.reshape(-1, 3)
+                rotA = axis_angle_to_matrix(goA)                # (B, 3, 3)
                 d_rel = torch.bmm(
-                    rot_A.transpose(1, 2),
-                    (trB - trA).unsqueeze(-1)
-                ).squeeze(-1)  # [B, 3]
-                all_d_rel.append(d_rel)
+                    rotA.transpose(1, 2), (trB - trA).unsqueeze(-1)
+                ).squeeze(-1)                                    # (B, 3)
+                all_drel.append(d_rel)
 
-        all_d_rel = torch.cat(all_d_rel, dim=0)  # [N_train, 3]
-        mean = all_d_rel.mean(dim=0).to(device)
-        std = all_d_rel.std(dim=0).to(device)
-        print(f"[DataModule] Translation stats — mean: {mean}, std: {std}")
+        all_drel = torch.cat(all_drel, dim=0)                   # (N_train, 3)
+        mean = all_drel.mean(dim=0).to(device)
+        std  = all_drel.std(dim=0).to(device)
+        print(f"[Hi4DDataModule] Translation stats | mean={mean} | std={std}")
         return mean, std
-    def _loader(self, ds, shuffle):
+
+    # ------------------------------------------------------------------
+    # DataLoaders
+    # ------------------------------------------------------------------
+
+    def _loader(self, ds, shuffle: bool) -> DataLoader:
         return DataLoader(
             ds,
             batch_size=self.hparams.batch_size,
             shuffle=shuffle,
             num_workers=self.hparams.num_workers,
-            drop_last=shuffle,  # drop_last only for training
-            collate_fn=smplx_interaction_collate,
+            drop_last=shuffle,
+            collate_fn=smplx_interaction_collate_batch,
             persistent_workers=self.hparams.num_workers > 0,
             pin_memory=True,
         )

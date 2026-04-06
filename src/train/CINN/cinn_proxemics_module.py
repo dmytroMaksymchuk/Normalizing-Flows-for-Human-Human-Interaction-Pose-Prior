@@ -33,3 +33,7 @@ class CINNProxemicsModule(BaseReactionPriorModule):
     def sample(self, poseA, trans_A, rot_A, n_samples=1):
         return self.model.sample_reaction(poseA, trans_A, rot_A,
                                           n_samples=n_samples)
+
+    def configure_optimizers(self):
+        optimizer = torch.optim.AdamW(self.parameters(), lr=1e-4, weight_decay=1e-4)
+        return optimizer

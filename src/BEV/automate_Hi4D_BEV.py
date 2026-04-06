@@ -17,14 +17,14 @@ from pathlib import Path
 # CONFIGURATION
 # ──────────────────────────────────────────────
 
-DATASET_ROOT = "D:/Hi4D/pair00"
+DATASET_ROOT = "E:/TUDelft/Thesis/Hi4D/pair02"
 
 SHOW_ITEMS = "mesh,pj2d,j3d,mesh_bird_view,mesh_side_view,center_conf,rotate_mesh"
 
 # Optional: restrict to specific categories or camera IDs.
 # Leave as empty list [] to process everything found.
-ONLY_CATEGORIES = ["hug00"]
-ONLY_CAMERAS    = ["4"]   # e.g. ["0", "4"]
+ONLY_CATEGORIES = []
+ONLY_CAMERAS    = []
 
 # ──────────────────────────────────────────────
 # Discovery
