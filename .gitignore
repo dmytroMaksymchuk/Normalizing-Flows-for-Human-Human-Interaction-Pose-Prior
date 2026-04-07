@@ -82,3 +82,6 @@ output/
 src/toy/
 
 external/
+
+src/train/wandb/
+wandb/

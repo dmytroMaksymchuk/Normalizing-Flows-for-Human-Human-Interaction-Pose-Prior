@@ -3,9 +3,9 @@ import torch
 from torch.utils.data import random_split
 
 from data_loader.Hi4D_Dataloader import Hi4DMultiSequence
-from human_body_prior.tools.model_loader import load_model
-from human_body_prior.models.vposer_model import VPoser
-from human_body_prior.body_model.body_model import BodyModel
+from external.human_body_prior.tools.model_loader import load_model
+from external.human_body_prior.models.vposer_model import VPoser
+from external.human_body_prior.body_model.body_model import BodyModel
 
 from models.CINN.cinn_proxemic_prior import axis_angle_to_matrix
 from src.utils.utils import export_single_pair_obj
@@ -16,15 +16,9 @@ def build_test_dataset(
     hi4d_root,
     test_ratio=0.1,
     val_ratio=0.1,
-    seed=13,  # FIX: must match training seed (was 42 in training) — use same!
+    seed=13,
     include_patterns=("*/*/smplx_npz/*.npz",),
-    exclude_patterns=(
-        "pair10/argue10/smplx_npz/*.npz",
-        "pair13/*/smplx_npz/*.npz",
-        "pair17/*/smplx_npz/*.npz",
-        "pair23/highfive23/smplx_npz/*.npz",
-        "pair23/leg23/smplx_npz/*.npz",
-    ),
+    exclude_patterns=(),
 ):
     """
     FIX: removed DataLoader from here — we only need individual item access
@@ -101,10 +95,10 @@ def relative_to_world(
 def main():
     device = "cuda" if torch.cuda.is_available() else "cpu"
 
-    vposer_dir  = r"../../../../vposer/V02_05"
-    smplx_npz   = r"../../../../smplx_repo/models/smplx/SMPLX_NEUTRAL.npz"
-    hi4d_root   = r"D:/Hi4D_fixed"
-    ckpt_path   = r"../../../train/output/trained_models/cinn_proxemics/best-epoch=099-val/loss_total=-48.2332.ckpt"
+    vposer_dir  = r"../../../../external/vposer/V02_05"
+    smplx_npz   = r"../../../../external/smplx_repo/models/smplx/SMPLX_NEUTRAL.npz"
+    hi4d_root   = r"D:/Hi4D"
+    ckpt_path   = r"../../../train/output/trained_models/cinn_proxemics/act-norm_perm_merge_ELU_64_6_window-30_cinn_proxemics/best-epoch=042-val/loss_total=10.6908.ckpt"
     out_vis_dir = r"../../output/cinn_proxemic_samples"
     os.makedirs(out_vis_dir, exist_ok=True)
 
@@ -129,8 +123,8 @@ def main():
         map_location=device,
         vposer=vp,
         latentD=int(vp.latentD),
-        n_layers=8,
-        hidden_dim=256,
+        n_layers=6,
+        hidden_dim=64,
     )
     reaction_model = pl_module.model.to(device).eval()
     print("Loaded model from:", ckpt_path)

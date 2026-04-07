@@ -1,11 +1,13 @@
 import os
 os.environ["WANDB_DEBUG"] = "true"
 os.environ["WANDB_CORE_DEBUG"] = "true"
+os.environ["WANDB__SERVICE_WAIT"] = "300"
+
 
 hidden_dim = 64
-n_layers = 24
+n_layers = 6
 window_size = 30
-experiment_name = f"film_act-norm_perm_merge_ELU_{hidden_dim}_{n_layers}_window-{window_size}_cinn_proxemics"
+experiment_name = f"act-norm_perm_merge_ELU_{hidden_dim}_{n_layers}_window-{window_size}_cinn_proxemics"
 
 import wandb
 run = wandb.init(
@@ -26,11 +28,10 @@ from CINN.datamodule import Hi4DDataModule
 from CINN.cinn_proxemics_module import CINNProxemicsModule
 from callbacks.visualization import VisualizationCallback
 
-os.environ["WANDB__SERVICE_WAIT"] = "300"
 
 VPOSER_DIR  = r"../../external/vposer/V02_05"
 SMPLX_NPZ   = r"../../external/smplx_repo/models/smplx/SMPLX_NEUTRAL.npz"
-HI4D_ROOT   = r"E:\TUDelft\Thesis\Hi4D"
+HI4D_ROOT   = r"D:\Hi4D"
 OUT_VIS_DIR = r"./output/debug_CINN_proxemics"
 CKPT_DIR    = f"./output/trained_models/cinn_proxemics/{experiment_name}"
 os.makedirs(CKPT_DIR, exist_ok=True)
