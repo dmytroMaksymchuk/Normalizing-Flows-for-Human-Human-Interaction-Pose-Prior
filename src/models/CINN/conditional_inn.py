@@ -32,11 +32,19 @@ class AffineCouplingLayer(nn.Module):
 
         input_dim = dim + condition_dim
 
-        self.st_net = ConditionedMLP(
-            in_dim=dim,
-            hidden_dim=hidden_dim,
-            out_dim=2 * dim,
-            condition_dim=condition_dim,
+        # self.st_net = ConditionedMLP(
+        #     in_dim=dim,
+        #     hidden_dim=hidden_dim,
+        #     out_dim=2 * dim,
+        #     condition_dim=condition_dim,
+        # )
+
+        self.st_net = nn.Sequential(
+            nn.Linear(input_dim, hidden_dim),
+            nn.ELU(),
+            nn.Linear(hidden_dim, hidden_dim),
+            nn.ELU(),
+            nn.Linear(hidden_dim, 2 * dim)
         )
 
         # self.scaling_factor = nn.Parameter(torch.zeros(dim))
@@ -45,10 +53,10 @@ class AffineCouplingLayer(nn.Module):
         x1 = x * self.mask
         x2 = x * (1 - self.mask)
 
-        # net_input = torch.cat([x1, c], dim=-1)
+        net_input = torch.cat([x1, c], dim=-1)
+        st = self.st_net(net_input) #no FILM
 
-        # st = self.st_net(net_input) #no FILM
-        st = self.st_net(x1, c) #with FILM
+        # st = self.st_net(x1, c) #with FILM
         s, t = st.chunk(2, dim=-1)
 
         # LSF scaling
@@ -70,14 +78,15 @@ class AffineCouplingLayer(nn.Module):
         y1 = y * self.mask
         y2 = y * (1 - self.mask)
 
-        # net_input = torch.cat([y1, c], dim=-1)
+        net_input = torch.cat([y1, c], dim=-1)
 
-        #st = self.st_net(net_input) #no FILM
-        st = self.st_net(y1, c) #with FILM
+        st = self.st_net(net_input) # no FILM
+        # st = self.st_net(y1, c) # with FILM
         s, t = st.chunk(2, dim=-1)
 
-        s_fac = self.scaling_factor.exp().view(1, -1)
-        s = torch.tanh(s / s_fac) * s_fac
+        #s_fac = self.scaling_factor.exp().view(1, -1)
+        #s = torch.tanh(s / s_fac) * s_fac
+        s = torch.tanh(s) # no lsf
 
         s = s * (1 - self.mask)
         t = t * (1 - self.mask)
@@ -113,13 +122,20 @@ class ActNorm(nn.Module):
         super().__init__()
         self.log_scale = nn.Parameter(torch.zeros(dim))
         self.bias      = nn.Parameter(torch.zeros(dim))
-        self.initialized = False
+        self.register_buffer("initialized", torch.tensor(False))
 
     def forward(self, x, c=None):
         if not self.initialized:
-            self.bias.data      = -x.mean(0)
-            self.log_scale.data = -x.std(0).log()
-            self.initialized    = True
+            # This path should only ever run during the first training batch
+            assert x.shape[0] > 1, (
+                "ActNorm must be initialized on a multi-sample batch during training, "
+                f"got batch size {x.shape[0]}."
+            )
+            with torch.no_grad():
+                self.bias.data      = -x.mean(0)
+                self.log_scale.data = -x.std(0).clamp(min=1e-6).log()
+            self.initialized.fill_(True)
+
         y = (x + self.bias) * self.log_scale.exp()
         log_det = self.log_scale.sum().expand(x.shape[0])
         return y, log_det
