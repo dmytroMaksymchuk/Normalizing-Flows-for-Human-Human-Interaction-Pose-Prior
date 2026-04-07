@@ -16,14 +16,14 @@ def build_test_dataset(
     hi4d_root,
     test_ratio=0.1,
     val_ratio=0.1,
-    seed=13,  # FIX: must match training seed (was 42 in training) — use same!
+    seed=13,
     include_patterns=("*/*/smplx_npz/*.npz",),
     exclude_patterns=(
-        "pair10/argue10/smplx_npz/*.npz",
-        "pair13/*/smplx_npz/*.npz",
-        "pair17/*/smplx_npz/*.npz",
-        "pair23/highfive23/smplx_npz/*.npz",
-        "pair23/leg23/smplx_npz/*.npz",
+        # "pair10/argue10/smplx_npz/*.npz",
+        # "pair13/*/smplx_npz/*.npz",
+        # "pair17/*/smplx_npz/*.npz",
+        # "pair23/highfive23/smplx_npz/*.npz",
+        # "pair23/leg23/smplx_npz/*.npz",
     ),
 ):
     """
@@ -101,14 +101,15 @@ def relative_to_world(
 def main():
     device = "cuda" if torch.cuda.is_available() else "cpu"
 
-    vposer_dir  = r"../../../../vposer/V02_05"
-    smplx_npz   = r"../../../../smplx_repo/models/smplx/SMPLX_NEUTRAL.npz"
-    hi4d_root   = r"D:/Hi4D_fixed"
-    ckpt_path   = r"../../../train/output/trained_models/cinn_proxemics/best-epoch=099-val/loss_total=-48.2332.ckpt"
+    vposer_dir  = r"../../../../external/vposer/V02_05"
+    smplx_npz   = r"../../../../external/smplx_repo/models/smplx/SMPLX_NEUTRAL.npz"
+    hi4d_root   = r"E:\TUDelft\Thesis\Hi4D"
+    ckpt_path   = r"../../../train/output/trained_models/cinn_proxemics/act-norm_merge_ELU_64_8_window-30_cinn_proxemics/best-epoch=033-val/loss_total=11.3339.ckpt"
     out_vis_dir = r"../../output/cinn_proxemic_samples"
     os.makedirs(out_vis_dir, exist_ok=True)
 
     vp, _ = load_model(
+
         vposer_dir,
         model_code=VPoser,
         remove_words_in_model_weights="vp_model.",
@@ -118,12 +119,8 @@ def main():
 
     bm = BodyModel(bm_fname=smplx_npz, num_betas=16, num_expressions=None).to("cpu")
 
-    # FIX: seed=42 to match training split so test_ds is the real held-out set
     full_ds, test_ds = build_test_dataset(hi4d_root=hi4d_root, seed=13)
 
-    # FIX: removed manual ReactionPrior construction — load_from_checkpoint
-    # already builds the full module including model; the separate
-    # ReactionPrior(...) instantiation was dead code and wasted memory.
     pl_module = CINNProxemicsModule.load_from_checkpoint(
         ckpt_path,
         map_location=device,
