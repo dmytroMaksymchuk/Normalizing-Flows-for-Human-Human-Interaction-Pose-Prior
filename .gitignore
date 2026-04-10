@@ -85,3 +85,5 @@ external/
 
 src/train/wandb/
 wandb/
+
+.venv*/

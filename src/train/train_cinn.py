@@ -31,7 +31,7 @@ from callbacks.visualization import VisualizationCallback
 
 VPOSER_DIR  = r"../../external/vposer/V02_05"
 SMPLX_NPZ   = r"../../external/smplx_repo/models/smplx/SMPLX_NEUTRAL.npz"
-HI4D_ROOT   = r"D:\Hi4D"
+HI4D_ROOT   = r"E://TUDelft/Thesis/Hi4D"
 OUT_VIS_DIR = r"./output/debug_CINN_proxemics"
 CKPT_DIR    = f"./output/trained_models/cinn_proxemics/{experiment_name}"
 os.makedirs(CKPT_DIR, exist_ok=True)

@@ -99,7 +99,7 @@ def main():
     vposer_dir  = r"../../../../external/vposer/V02_05"
     smplx_npz   = r"../../../../external/smplx_repo/models/smplx/SMPLX_NEUTRAL.npz"
     hi4d_root   = r"E:\TUDelft\Thesis\Hi4D"
-    ckpt_path   = r"../../../train/output/trained_models/cinn_proxemics/act-norm_merge_ELU_64_8_window-30_cinn_proxemics/best-epoch=033-val/loss_total=11.3339.ckpt"
+    ckpt_path   = r"../../../train/output/trained_models/cinn_proxemics/act-norm_perm_merge_ELU_64_6_window-30_cinn_proxemics/best-epoch=042-val/loss_total=10.6908.ckpt"
 
     out_vis_dir = r"../../output/cinn_proxemic_samples"
     os.makedirs(out_vis_dir, exist_ok=True)

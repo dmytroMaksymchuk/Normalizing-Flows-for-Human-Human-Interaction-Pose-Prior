@@ -16,10 +16,10 @@ from evaluation.utils import build_windowed_test_split
 # ──────────────────────────────────────────────────────────────────────────────
 
 # Root directory that contains pair02/, pair03/, … (used by build_windowed_test_split)
-HI4D_ROOT = "D:/Hi4D"
+HI4D_ROOT = "E:/TUDelft/Thesis/Hi4D"
 
 # Camera IDs to include.  Set to [] to run on every camera found on disk.
-ONLY_CAMERAS: list[str] = ["4"]   # ← edit as needed, e.g. ["4", "7", "23"]
+ONLY_CAMERAS: list[str] = ["4", "40", "64"]
 
 # BEV visualisation items
 SHOW_ITEMS = "mesh,pj2d,j3d,mesh_bird_view,mesh_side_view,center_conf,rotate_mesh"
@@ -30,6 +30,16 @@ VAL_RATIO    = 0.1
 SPLIT_SEED   = 13
 WINDOW_SIZE  = 30
 INCLUDE_PATS = ("smplx*.npz",)
+
+SKIP_COMPLETED: bool = True
+
+
+def _bev_is_complete(output_dir: Path, expected_frame_count: int) -> bool:
+    """Done when bev_out/ contains at least as many NPZ files as expected frames."""
+    if not output_dir.is_dir():
+        return False
+    existing = len(list(output_dir.glob("*.npz")))
+    return existing >= expected_frame_count
 
 # ──────────────────────────────────────────────────────────────────────────────
 # Step 1: extract {(pair_name, seq_name) -> set[frame_int]} from test split
@@ -229,6 +239,17 @@ def main() -> None:
             camera_id = cam_dir.name
             if ONLY_CAMERAS and camera_id not in ONLY_CAMERAS:
                 continue
+
+            output_dir = hi4d_root / pair_name / seq_name / "BEV_test" / camera_id / "bev_out"
+
+            if SKIP_COMPLETED and _bev_is_complete(output_dir, len(frame_numbers)):
+                print(
+                    f"[SKIP] Already complete ({len(list(output_dir.glob('*.npz')))} NPZ): "
+                    f"{pair_name}/{seq_name}/{camera_id}",
+                    flush=True,
+                )
+                continue
+
             total += 1
             code = run_bev_for_frames(
                 hi4d_root, pair_name, seq_name, camera_id, frame_numbers

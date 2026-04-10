@@ -19,9 +19,16 @@ from src.evaluation.image_to_mesh.body_reconstruciton_comparison import BodyReco
 BATCH_SIZE = 1
 
 
+# Replace the existing function:
+_RX180_CACHE: dict = {}
+
 def _rx180(device: torch.device) -> torch.Tensor:
-    return torch.tensor([[1, 0, 0], [0, -1, 0], [0, 0, -1]],
-                        dtype=torch.float32, device=device)
+    key = str(device)
+    if key not in _RX180_CACHE:
+        _RX180_CACHE[key] = torch.tensor(
+            [[1, 0, 0], [0, -1, 0], [0, 0, -1]],
+            dtype=torch.float32, device=device)
+    return _RX180_CACHE[key]
 
 
 def _perspective_project_torch(
@@ -293,23 +300,24 @@ def main():
     comparator = BodyReconstructionComparator(cfg)
     bm = comparator.bm_smplx
 
-    # ── discover all (category, cam_id, frame_id) runs ───────────────────────
-    runs = cfg.discover_runs()   # list[tuple[str, int, str]]
+    # ── discover all (pair, category, cam_id, frame_id) runs ─────────────────
+    runs = cfg.discover_runs()   # list[tuple[str, str, int, str]]
     if not runs:
         print("No runs discovered. Check dataset_root, cam_ids, and filters.")
         return
     print(f"Discovered {len(runs)} runs across "
-          f"{len({r[0] for r in runs})} categories and "
-          f"{len({r[1] for r in runs})} camera(s).")
+          f"{len({r[0] for r in runs})} pair(s), "
+          f"{len({r[1] for r in runs})} categories and "
+          f"{len({r[2] for r in runs})} camera(s).")
 
     # Pre-load all frames so batching is straightforward
-    all_frames: list[tuple[dict, dict, str, int, str]] = []
-    for category, cam_id, frame_id in runs:
-        bev_path = cfg.bev_npz_path(category, frame_id, cam_id)
-        gt_path  = cfg.gt_npz_path(category, frame_id)
+    all_frames: list[tuple[dict, dict, str, str, int, str]] = []
+    for pair, category, cam_id, frame_id in runs:
+        bev_path = cfg.bev_npz_path(pair, category, frame_id, cam_id)
+        gt_path  = cfg.gt_npz_path(pair, category, frame_id)
         bev_dict = load_npz_as_dict(bev_path, num_betas=cfg.num_betas)
         gt_dict  = load_npz_as_dict(gt_path,  num_betas=cfg.num_betas)
-        all_frames.append((bev_dict, gt_dict, category, cam_id, frame_id))
+        all_frames.append((bev_dict, gt_dict, pair, category, cam_id, frame_id))
 
     accumulator = ResultsAccumulator()
 
@@ -318,9 +326,10 @@ def main():
         batch      = all_frames[batch_start : batch_start + BATCH_SIZE]
         bev_list   = [f[0] for f in batch]
         gt_list    = [f[1] for f in batch]
-        categories = [f[2] for f in batch]
-        cam_ids    = [f[3] for f in batch]
-        frame_ids  = [f[4] for f in batch]
+        pairs      = [f[2] for f in batch]
+        categories = [f[3] for f in batch]
+        cam_ids    = [f[4] for f in batch]
+        frame_ids  = [f[5] for f in batch]
 
         print(f"==========================================================================")
         print(f"Processing frames {batch_start} - {batch_start + len(batch) - 1} "
@@ -328,37 +337,17 @@ def main():
         print(f"==========================================================================")
 
         # ── 1. BEV init exports ───────────────────────────────────────────────
-        for bev, category, cam_id, frame_id in zip(bev_list, categories, cam_ids, frame_ids):
-            out_dir = cfg.frame_out_dir(category, cam_id, frame_id)
+        for bev, pair, category, cam_id, frame_id in zip(bev_list, pairs, categories, cam_ids, frame_ids):
+            out_dir = cfg.frame_out_dir(pair, category, cam_id, frame_id)
             os.makedirs(out_dir, exist_ok=True)
             bev_batch = to_batch_tensors(bev, device)
-            # export_single_pair_obj(
-            #     bm=bm, out_dir=out_dir, tag=f"{frame_id}_0_BEV_init",
-            #     poseA=bev_batch["poseA"].cpu(), poseB=bev_batch["poseB"].cpu(),
-            #     goA=bev["goA"], goB=bev["goB"], trA=bev["trA"], trB=bev["trB"],
-            #     betasA=bev["betasA"], betasB=bev["betasB"],
-            # )
-
-        # ── 2. VPoser round-trip ──────────────────────────────────────────────
-        # for bev, category, cam_id, frame_id in zip(bev_list, categories, cam_ids, frame_ids):
-        #     out_dir = cfg.frame_out_dir(category, cam_id, frame_id)
-        #     bev_batch = to_batch_tensors(bev, device)
-        #     with torch.no_grad():
-        #         poseA_vp = vp.decode(vp.encode(bev_batch["poseA"]).mean)["pose_body"]
-        #         poseB_vp = vp.decode(vp.encode(bev_batch["poseB"]).mean)["pose_body"]
-            # export_single_pair_obj(
-            #     bm=bm, out_dir=out_dir, tag=f"{frame_id}_1_VPoserOnly",
-            #     poseA=poseA_vp.cpu(), poseB=poseB_vp.cpu(),
-            #     goA=bev["goA"], goB=bev["goB"], trA=bev["trA"], trB=bev["trB"],
-            #     betasA=bev["betasA"], betasB=bev["betasB"],
-            # )
 
         # ── 3. Batched CINN refinement ────────────────────────────────────────
         for l_prior in cfg.lambda_priors:
-            print(f"\\n--- lambda_prior={l_prior} ---")
+            print(f"\n--- lambda_prior={l_prior} ---")
 
             # All frames in a batch share the same camera → use frame 0 for H, W.
-            ref_image_path = cfg.image_path(categories[0], frame_ids[0], cam_ids[0])
+            ref_image_path = cfg.image_path(pairs[0], categories[0], frame_ids[0], cam_ids[0])
 
             (poseA_ref_batch, poseB_ref_batch,
              go_A_batch, go_B_batch,
@@ -379,10 +368,10 @@ def main():
             )
 
             # ── 4. Per-frame metrics, exports, visualizations ─────────────────
-            for i, (bev, gt, category, cam_id, frame_id) in enumerate(
-                    zip(bev_list, gt_list, categories, cam_ids, frame_ids)):
+            for i, (bev, gt, pair, category, cam_id, frame_id) in enumerate(
+                    zip(bev_list, gt_list, pairs, categories, cam_ids, frame_ids)):
 
-                out_dir = cfg.frame_out_dir(category, cam_id, frame_id)
+                out_dir = cfg.frame_out_dir(pair, category, cam_id, frame_id)
                 bev_batch_i = to_batch_tensors(bev, device)
 
                 refinedA = poseA_ref_batch[i].unsqueeze(0)
@@ -393,10 +382,10 @@ def main():
                 tr_B_ref = tr_B_batch[i].unsqueeze(0)
 
                 bev_metrics = comparator.compute_reconstruction_metrics(
-                    gt_npz_path=cfg.gt_npz_path(category, frame_id),
-                    camera_npz_path=cfg.camera_npz_path(category),
+                    gt_npz_path=cfg.gt_npz_path(pair, category, frame_id),
+                    camera_npz_path=cfg.camera_npz_path(pair, category),
                     cam_id=cam_id,
-                    image_path=cfg.image_path(category, frame_id, cam_id),
+                    image_path=cfg.image_path(pair, category, frame_id, cam_id),
                     poseA_pred=bev_batch_i["poseA"].cpu(),
                     poseB_pred=bev_batch_i["poseB"].cpu(),
                     go_A_pred=bev["goA"], go_B_pred=bev["goB"],
@@ -404,10 +393,10 @@ def main():
                     betasA=bev["betasA"], betasB=bev["betasB"],
                 )
                 refined_metrics = comparator.compute_reconstruction_metrics(
-                    gt_npz_path=cfg.gt_npz_path(category, frame_id),
-                    camera_npz_path=cfg.camera_npz_path(category),
+                    gt_npz_path=cfg.gt_npz_path(pair, category, frame_id),
+                    camera_npz_path=cfg.camera_npz_path(pair, category),
                     cam_id=cam_id,
-                    image_path=cfg.image_path(category, frame_id, cam_id),
+                    image_path=cfg.image_path(pair, category, frame_id, cam_id),
                     poseA_pred=refinedA.cpu(),
                     poseB_pred=refinedB.cpu(),
                     go_A_pred=go_A_ref, go_B_pred=go_B_ref,
@@ -415,30 +404,24 @@ def main():
                     betasA=bev["betasA"], betasB=bev["betasB"],
                 )
 
-
                 betas_A_t = torch.tensor(bev["betasA"], dtype=torch.float32)
                 betas_B_t = torch.tensor(bev["betasB"], dtype=torch.float32)
 
                 gt_pose_A = torch.tensor(gt["poseA"], dtype=torch.float32)
                 gt_pose_B = torch.tensor(gt["poseB"], dtype=torch.float32)
 
-                # PCC
                 pcc_bev = compute_pcc(
                     bm=bm,
-                    # GT
                     pose_A_gt=gt_pose_A, go_A_gt=gt["goA"], tr_A_gt=gt["trA"], betas_A=betas_A_t,
                     pose_B_gt=gt_pose_B, go_B_gt=gt["goB"], tr_B_gt=gt["trB"], betas_B=betas_B_t,
-                    # Predicted: BEV init
                     pose_A_pred=bev_batch_i["poseA"].cpu(), go_A_pred=bev["goA"], tr_A_pred=bev["trA"],
                     pose_B_pred=bev_batch_i["poseB"].cpu(), go_B_pred=bev["goB"], tr_B_pred=bev["trB"],
                     device=device,
                 )
                 pcc_refined = compute_pcc(
                     bm=bm,
-                    # GT (same)
                     pose_A_gt=gt_pose_A, go_A_gt=gt["goA"], tr_A_gt=gt["trA"], betas_A=betas_A_t,
                     pose_B_gt=gt_pose_B, go_B_gt=gt["goB"], tr_B_gt=gt["trB"], betas_B=betas_B_t,
-                    # Predicted: refined
                     pose_A_pred=refinedA.cpu(), go_A_pred=go_A_ref, tr_A_pred=tr_A_ref,
                     pose_B_pred=refinedB.cpu(), go_B_pred=go_B_ref, tr_B_pred=tr_B_ref,
                     device=device,
@@ -447,14 +430,13 @@ def main():
                 bev_metrics.update({f"pcc_{k}": v for k, v in pcc_bev.items()})
                 refined_metrics.update({f"pcc_{k}": v for k, v in pcc_refined.items()})
 
-                # Accumulate into the running summary
                 accumulator.add(l_prior, bev_metrics, refined_metrics)
 
                 csv_path = os.path.join(out_dir, f"{frame_id}_metrics_lprior_{l_prior}.csv")
                 save_metrics_csv(csv_path, frame_id, cfg.lambda_data, l_prior, bev_metrics, refined_metrics)
                 print(f"Saved CSV to: {csv_path}")
 
-                print(f"\\n=== GT comparison  {category}/cam{cam_id}/{frame_id}  (prior={l_prior}) ===")
+                print(f"\n=== GT comparison  {pair}/{category}/cam{cam_id}/{frame_id}  (prior={l_prior}) ===")
                 print(f"{'Metric':<22} {'BEV':>12} {'Refined':>12} {'Gain':>12} {'Status':>10}")
                 print("-" * 76)
                 for k in bev_metrics.keys():
@@ -463,55 +445,61 @@ def main():
                     print(f"{k:<22} {bev_v:>12.2f} {ref_v:>12.2f} {gain:>+12.2f} "
                           f"{'better' if gain > 0 else 'worse' if gain < 0 else 'same':>10}")
 
-                # export_single_pair_obj(
-                #     bm=bm, out_dir=out_dir,
-                #     tag=f"{frame_id}_2_Refined_Lprior{l_prior}",
-                #     poseA=refinedA.cpu(), poseB=refinedB.cpu(),
-                #     goA=go_A_ref, goB=go_B_ref, trA=tr_A_ref, trB=tr_B_ref,
-                #     betasA=bev["betasA"], betasB=bev["betasB"],
-                # )
+                export_single_pair_obj(
+                    bm=bm, out_dir=out_dir,
+                    tag=f"{frame_id}_2_Refined_Lprior{l_prior}",
+                    poseA=refinedA.cpu(), poseB=refinedB.cpu(),
+                    goA=go_A_ref, goB=go_B_ref, trA=tr_A_ref, trB=tr_B_ref,
+                    betasA=bev["betasA"], betasB=bev["betasB"],
+                )
 
                 # ── derive per-frame paths ────────────────────────────────────
-                # bev_npz_path    = cfg.bev_npz_path(category, frame_id, cam_id)
-                # gt_npz_path     = cfg.gt_npz_path(category, frame_id)
-                # camera_npz_path = cfg.camera_npz_path(category)
-                # image_path      = cfg.image_path(category, frame_id, cam_id)
-                #
-                # smplx_source   = comparator.load_smplx_fit(bev_npz_path)
-                # hi4d_source    = comparator.load_hi4d_gt(gt_npz_path, camera_npz_path, cam_id, image_path)
-                # refined_source = comparator.get_refined_source(
-                #     refinedA.cpu().numpy(),
-                #     refinedB.cpu().numpy(),
-                #     go_A_ref.numpy(),
-                #     go_B_ref.numpy(),
-                #     tr_A_ref.numpy(),
-                #     tr_B_ref.numpy(),
-                #     bev["betasA"].numpy(),
-                #     bev["betasB"].numpy(),
-                #     label=f"Refined (\\u03bb={l_prior})",
-                #     flip=True,
-                # )
-                #
-                # sources = {
-                #     "BEV_SMPL-X": smplx_source,
-                #     "GT_Hi4D":    hi4d_source,
-                #     "Refined":    refined_source,
-                # }
+                bev_npz_path = cfg.bev_npz_path(pair, category, frame_id, cam_id)
+                gt_npz_path = cfg.gt_npz_path(pair, category, frame_id)
+                camera_npz_path = cfg.camera_npz_path(pair, category)
+                image_path = cfg.image_path(pair, category, frame_id, cam_id)
 
-                # comparator.export_sources_as_objs(
-                #     sources,
-                #     output_dir=os.path.join(out_dir, f"objs_{frame_id}_lprior{l_prior}"),
-                #     scale_to_mm=False,
-                # )
-                # comparator.visualize_joints(
-                #     sources,
-                #     output_path=os.path.join(out_dir, f"{frame_id}_joints_lprior{l_prior}.jpg"))
-                # comparator.render_meshes(
-                #     sources,
-                #     output_path=os.path.join(out_dir, f"{frame_id}_meshes_lprior{l_prior}.jpg"))
-                # comparator.visualize_verts(
-                #     sources, stride=20,
-                #     output_path=os.path.join(out_dir, f"{frame_id}_verts_lprior{l_prior}.jpg"))
+                smplx_source = comparator.load_smplx_fit(bev_npz_path)
+                hi4d_source = comparator.load_hi4d_gt(gt_npz_path, camera_npz_path, cam_id, image_path)
+                refined_source = comparator.get_refined_source(
+                refinedA.cpu().numpy(),
+                refinedB.cpu().numpy(),
+                go_A_ref.numpy(),
+                go_B_ref.numpy(),
+                tr_A_ref.numpy(),
+                tr_B_ref.numpy(),
+                bev["betasA"].numpy(),
+                bev["betasB"].numpy(),
+                label=f"Refined (\\u03bb={l_prior})",
+                flip=True,
+                )
+
+                sources = {
+                "BEV_SMPL-X": smplx_source,
+                "GT_Hi4D": hi4d_source,
+                "Refined": refined_source,
+                }
+
+                comparator.export_sources_as_objs(
+                sources,
+                output_dir=os.path.join(out_dir, f"objs_{frame_id}_lprior{l_prior}"),
+                scale_to_mm=False,
+                )
+                comparator.visualize_joints(
+                    sources,
+                    image_path=cfg.image_path(pair, category, frame_id, cam_id),
+                    output_path=os.path.join(out_dir, f"{frame_id}_joints_lprior{l_prior}.jpg")
+                )
+                comparator.render_meshes(
+                    sources,
+                    image_path=cfg.image_path(pair, category, frame_id, cam_id),
+                    output_path=os.path.join(out_dir, f"{frame_id}_meshes_lprior{l_prior}.jpg")
+                )
+                comparator.visualize_verts(
+                    sources, stride=20,
+                    image_path=cfg.image_path(pair, category, frame_id, cam_id),
+                    output_path=os.path.join(out_dir, f"{frame_id}_verts_lprior{l_prior}.jpg")
+                )
 
     # ── 5. Final cumulative summary ───────────────────────────────────────────
     accumulator.print_summary()
@@ -520,3 +508,4 @@ def main():
 
 if __name__ == "__main__":
     main()
+
