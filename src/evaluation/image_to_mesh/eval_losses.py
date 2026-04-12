@@ -328,5 +328,28 @@ def eval_two_person(pred_a, gt_a, pred_b, gt_b, mask=None, root_idx=0):
     results['joint_pa_mpjpe'] = joint_pa_mpjpe_two_person(pred_a, gt_a, pred_b, gt_b)
     return results
 
+def resolve_ab_assignment(
+    bm,
+    pose_A_pred, go_A_pred, tr_A_pred, betas_A,
+    pose_B_pred, go_B_pred, tr_B_pred, betas_B,
+    pose_A_gt,   go_A_gt,   tr_A_gt,
+    pose_B_gt,   go_B_gt,   tr_B_gt,
+    num_joints: int = 22,
+) -> bool:
+    mask = np.ones((1, num_joints), dtype=bool)
+
+    # Always CPU — avoids corrupting comparator.bm_smplx
+    jA_pred = root_align(get_joints(bm, pose_A_pred, go_A_pred, tr_A_pred, betas_A, device='cpu')[:, :num_joints])
+    jB_pred = root_align(get_joints(bm, pose_B_pred, go_B_pred, tr_B_pred, betas_B, device='cpu')[:, :num_joints])
+    jA_gt   = root_align(get_joints(bm, pose_A_gt,   go_A_gt,   tr_A_gt,   betas_A, device='cpu')[:, :num_joints])
+    jB_gt   = root_align(get_joints(bm, pose_B_gt,   go_B_gt,   tr_B_gt,   betas_B, device='cpu')[:, :num_joints])
+
+    err_straight = (keypoint_mpjpe(jA_pred, jA_gt, mask, alignment="none") +
+                    keypoint_mpjpe(jB_pred, jB_gt, mask, alignment="none"))
+    err_swapped  = (keypoint_mpjpe(jA_pred, jB_gt, mask, alignment="none") +
+                    keypoint_mpjpe(jB_pred, jA_gt, mask, alignment="none"))
+    if err_swapped < err_straight:
+        print(f"Swapping A/B reduces error: {err_straight:.1f} → {err_swapped:.1f} mm")
+    return bool(err_swapped < err_straight)
 
 

@@ -25,6 +25,8 @@ dependencies = [
     "torchvision==0.21.0",
     "torchaudio==2.6.0",
     "chumpy",
+    "tqdm>=4.67.3",
+    "seaborn>=0.13.2",
 ]
 
 [tool.uv]

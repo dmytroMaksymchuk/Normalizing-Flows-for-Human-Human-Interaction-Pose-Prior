@@ -4,6 +4,7 @@ import torch
 from torch.utils.data import random_split
 import random
 
+from data_loader.FastHi4DSequence import FastHi4DSequence
 from data_loader.Hi4D_Dataloader import Hi4DMultiSequence
 from external.human_body_prior.models.vposer_model import VPoser
 from external.human_body_prior.tools.model_loader import load_model
@@ -202,13 +203,59 @@ def make_windows(seq_ds, window_size: int) -> List[Subset]:
     ]
 
 
+def build_windowed_test_frame_ids(
+        hi4d_root: str,
+        test_ratio: float,
+        split_seed: int,
+        window_size: int,
+        include_patterns: tuple = ("smplx*.npz",),
+        exclude_patterns: tuple = (),
+):
+    seq_dirs = discover_sequences(hi4d_root)
+    all_windows = []
+
+    for seq_dir in seq_dirs:
+        seq_dir += "/smplx_npz/"
+        ds = FastHi4DSequence(
+            seq_dir=seq_dir,
+            include_patterns=include_patterns,
+            exclude_patterns=exclude_patterns,
+        )
+
+        n_frames = len(ds)
+        if n_frames < window_size:
+            continue
+
+        # This identically mirrors your make_windows() logic:
+        # [Subset(seq_ds, list(range(start, start + window_size))) for start in range(0, n - window_size + 1, window_size)]
+        for start in range(0, n_frames - window_size + 1, window_size):
+            all_windows.append((ds, list(range(start, start + window_size))))
+
+    # Because all_windows has the exact same initial order and size as in build_windowed_test_split,
+    # random.shuffle with the same split_seed will produce the exact same permutation.
+    rng = random.Random(split_seed)
+    rng.shuffle(all_windows)
+
+    n = len(all_windows)
+    n_test = max(1, round(test_ratio * n))
+    test_windows = all_windows[n - n_test:]
+
+    # Add the print to mathematically verify they match the original
+    print(
+        f"[build_windowed_test_frame_ids] total_windows={n} | "
+        f"test_windows={len(test_windows)} | "
+        f"approx_frames={len(test_windows) * window_size}"
+    )
+
+    return test_windows
+
 def build_windowed_test_split(
     hi4d_root: str,
     test_ratio: float,
     val_ratio: float,
     split_seed: int,
     window_size: int,
-    include_patterns: tuple = ("smplx*.npz",),
+    include_patterns: tuple = ("*.npz",),
     exclude_patterns: tuple = (),
 ) -> ConcatDataset:
     """
@@ -219,6 +266,7 @@ def build_windowed_test_split(
     all_windows: List[Subset] = []
 
     for seq_dir in seq_dirs:
+        # seq_dir += "/smplx_npz/"
         ds = Hi4DMultiSequence(
             hi4d_root=seq_dir,
             include_patterns=include_patterns,

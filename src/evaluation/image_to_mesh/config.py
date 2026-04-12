@@ -1,6 +1,8 @@
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from evaluation.utils import build_windowed_test_split
+
 
 @dataclass
 class BEVRefineConfig:
@@ -20,7 +22,8 @@ class BEVRefineConfig:
     dataset_root: str = r"E:\TUDelft\Thesis\Hi4D"
 
     # Camera ids to include. Leave empty to include all discovered cameras.
-    cam_ids: tuple[int, ...] = ()
+    cam_ids: tuple[int, ...] = (4, 40, 64)
+    target_window_indices: tuple[int, ...] = (10, 20)
 
     include_pairs: tuple[str, ...] = ()
     exclude_pairs: tuple[str, ...] = ()
@@ -131,14 +134,108 @@ class BEVRefineConfig:
 
             for bev_npz in sorted(bev_npz_dir.glob("*.npz")):
                 frame_id = bev_npz.stem
+                gt_frame_id = frame_id[:6]
 
                 # Frame filters
-                if self.include_frames and frame_id not in self.include_frames:
+                if self.include_frames and gt_frame_id not in self.include_frames:
                     continue
-                if frame_id in self.exclude_frames:
+                if gt_frame_id in self.exclude_frames:
                     continue
 
+                if not (gt_npz_dir / f"{gt_frame_id}.npz").exists():
+                    continue
+
+                runs.append((pair, category, cam_id, frame_id))
+
+        return runs
+
+    def discover_runs_windowed(self) -> list[tuple[str, str, int, str]]:
+        """
+        Alternative discovery that reconstructs the 30-frame window split,
+        selects specific frame indices from each window based on self.target_window_indices,
+        and yields runs matching all filters.
+        """
+        import sys
+        from pathlib import Path
+
+        # Ensure evaluation.utils is importable based on dataset_root
+        project_root = Path(self.dataset_root).parent
+        if str(project_root) not in sys.path:
+            sys.path.insert(0, str(project_root))
+
+        # --> Use the slow-but-correct ConcatDataset method
+        from evaluation.utils import build_windowed_test_split
+
+        # 1. Rebuild the exact test split
+        test_ds = build_windowed_test_split(
+            hi4d_root=self.dataset_root,
+            test_ratio=0.1,
+            val_ratio=0.1,
+            split_seed=13,
+            window_size=30,
+            include_patterns=("smplx*.npz",),
+            exclude_patterns=(),
+        )
+
+        # 2. Extract selected frames from each window using our config variable
+        selected_frames = set()
+
+        # --> FIX: Unpack subset correctly — subset.dataset and subset.indices
+        for subset in test_ds.datasets:
+            inner_ds = subset.dataset
+            for offset in self.target_window_indices:
+                if offset < len(subset.indices):
+                    actual_idx = subset.indices[offset]
+                    sample = inner_ds[actual_idx]
+
+                    # sample.frame_id format: "pair02/talk02/000042"
+                    parts = sample.frame_id.split("/")
+                    s_pair, s_category, s_frame = parts[0], parts[1], parts[-1]
+
+                    selected_frames.add((s_pair, s_category, s_frame))
+
+        # 3. Discover runs and filter against the selected window frames
+        root = Path(self.dataset_root)
+        runs: list[tuple[str, str, int, str]] = []
+
+        for bev_npz_dir in sorted(root.glob(self.path_to_bev)):
+            if not bev_npz_dir.is_dir():
+                continue
+
+            cam_id_str = bev_npz_dir.parts[-2]
+            category = bev_npz_dir.parts[-4]
+            pair = bev_npz_dir.parts[-5]
+
+            try:
+                cam_id = int(cam_id_str)
+            except ValueError:
+                continue
+
+            if self.cam_ids and cam_id not in self.cam_ids:
+                continue
+            if self.include_pairs and pair not in self.include_pairs:
+                continue
+            if pair in self.exclude_pairs:
+                continue
+            if self.include_categories and category not in self.include_categories:
+                continue
+            if category in self.exclude_categories:
+                continue
+
+            gt_npz_dir = self._gt_npz_dir(pair, category)
+
+            for bev_npz in sorted(bev_npz_dir.glob("*.npz")):
+                frame_id = bev_npz.stem
                 gt_frame_id = frame_id[:6]
+
+                if (pair, category, gt_frame_id) not in selected_frames:
+                    continue
+
+                if self.include_frames and gt_frame_id not in self.include_frames:
+                    continue
+                if gt_frame_id in self.exclude_frames:
+                    continue
+
                 if not (gt_npz_dir / f"{gt_frame_id}.npz").exists():
                     continue
 

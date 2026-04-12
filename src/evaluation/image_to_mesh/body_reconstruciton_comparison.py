@@ -488,6 +488,15 @@ class BodyReconstructionComparator:
             joints_gt_b_world, k_real, r_real, t_real.flatten(), h, w, fov_deg=DEFAULT_FOV_DEG,
         )
 
+        # Check if swap is needed
+        dist_aa = np.linalg.norm(joints_pred_a_bev - joints_gt_a_bev)
+        dist_ab = np.linalg.norm(joints_pred_a_bev - joints_gt_b_bev)
+        dist_bb = np.linalg.norm(joints_pred_b_bev - joints_gt_b_bev)
+        dist_ba = np.linalg.norm(joints_pred_b_bev - joints_gt_a_bev)
+        if dist_ab + dist_ba < dist_aa + dist_bb:
+            joints_gt_a_bev, joints_gt_b_bev = joints_gt_b_bev, joints_gt_a_bev
+            print(f"[INFO] Swapped GT persons to match prediction, original - {dist_aa:.2f}+{dist_bb:.2f}, swapped - {dist_ab:.2f}+{dist_ba:.2f}")
+
         # ── 3. Evaluate in BEV camera space (metres → mm) ────────────────────────
         result = eval_two_person(
             pred_a=joints_pred_a_bev[None] * MM_PER_M,
