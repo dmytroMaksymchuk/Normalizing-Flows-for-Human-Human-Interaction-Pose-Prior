@@ -98,14 +98,24 @@ def main():
 
     vposer_dir  = r"../../../../external/vposer/V02_05"
     smplx_npz   = r"../../../../external/smplx_repo/models/smplx/SMPLX_NEUTRAL.npz"
-    hi4d_root   = r"E:\TUDelft\Thesis\Hi4D"
-    ckpt_path   = r"../../../train/output/trained_models/cinn_proxemics/act-norm_perm_merge_ELU_64_6_window-30_cinn_proxemics/best-epoch=042-val/loss_total=10.6908.ckpt"
+    hi4d_root   = r"E:\TuDelft\Thesis\Hi4D"
+    # ckpt_path: str = (
+    #     r"C:\TU_Delft\Thesis\dmytro-2025\src\train\output\trained_models\cinn_proxemics"
+    #     r"\tr_go_upweighted_64_6_window-30_cinn_proxemics"
+    #     r"\best-epoch=099-val/loss_total=-52.7389.ckpt"
+    # )
+    ckpt_path: str = (
+        r"../../../train/output/trained_models/cinn_proxemics/act-norm_perm_merge_ELU_64_6_window-30_cinn_proxemics/"
+        r"best-epoch=067-val/loss_total=9.2877.ckpt"
+    )
+    #ckpt_path: str = "C:\TU_Delft\Thesis\dmytro-2025\src/train\output/trained_models\cinn_proxemics/tr_go_upweighted_128_12_window-30_cinn_proxemics/best-epoch=041-val/loss_total=-54.7102.ckpt"
+    # ckpt_path: str = r"C:\TU_Delft\Thesis\dmytro-2025\src\train\output\trained_models\cinn_proxemics\tr_10_go_6_upweighted_128_12_window-30_cinn_proxemics\best-epoch=047-val/loss_total=-50.2934.ckpt"
+
 
     out_vis_dir = r"../../output/cinn_proxemic_samples"
     os.makedirs(out_vis_dir, exist_ok=True)
 
     vp, _ = load_model(
-
         vposer_dir,
         model_code=VPoser,
         remove_words_in_model_weights="vp_model.",
@@ -116,6 +126,9 @@ def main():
     bm = BodyModel(bm_fname=smplx_npz, num_betas=16, num_expressions=None).to("cpu")
 
     full_ds, test_ds = build_test_dataset(hi4d_root=hi4d_root, seed=13)
+
+    n_random_samples = 30
+    temperature = 1.0
 
     pl_module = CINNProxemicsModule.load_from_checkpoint(
         ckpt_path,
@@ -128,10 +141,7 @@ def main():
     reaction_model = pl_module.model.to(device).eval()
     print("Loaded model from:", ckpt_path)
 
-    n_random_samples = 20
-
     frames_to_use = [
-        # "pair27/dance27/smplx_npz/000012.npz",
         "pair00/hug00/smplx_npz/000103.npz",
     ]
 
@@ -145,12 +155,47 @@ def main():
         goB_b    = smplx_pair.goB.reshape(1, 3).to(device)
         trA_b    = smplx_pair.trA.reshape(1, 3).to(device)
         trB_b    = smplx_pair.trB.reshape(1, 3).to(device)
-        betasA_b = smplx_pair.betasA.reshape(1, -1)   # keep on CPU for bm
+        betasA_b = smplx_pair.betasA.reshape(1, -1)
         betasB_b = smplx_pair.betasB.reshape(1, -1)
 
-        rot_A_mat = axis_angle_to_matrix(goA_b)        # [1, 3, 3]
+        rot_A_mat = axis_angle_to_matrix(goA_b)   # [1, 3, 3]
+        rot_B_mat = axis_angle_to_matrix(goB_b)   # [1, 3, 3]
 
-        # ---- Ground truth ----
+        with torch.no_grad():
+            z_A = reaction_model.encode_pose(poseA_b)   # [1, latentD]
+            z_B = reaction_model.encode_pose(poseB_b)   # [1, latentD]
+
+            d_rel_gt, r_rel_6d_gt = reaction_model.compute_relative_transform(
+                trA_b, rot_A_mat, trB_b, rot_B_mat
+            )
+            print(f"\n[Reconstruction Test] {frame_id}")
+            print(f"  d_rel GT              : {d_rel_gt.cpu()}")
+
+            # Round-trip: encode → decode through flow 
+            target = reaction_model._pack(z_B, d_rel_gt, r_rel_6d_gt)  # [1, joint_dim]
+            z_base, log_det_fwd = reaction_model.flow.forward(target, c=z_A)
+            x_recon, log_det_inv = reaction_model.flow.inverse(z_base, c=z_A)
+            _, d_rel_recon, _ = reaction_model._unpack(x_recon)
+
+            print(f"  d_rel reconstructed   : {d_rel_recon.cpu()}")
+            print(f"  d_rel recon error (L2): {(d_rel_recon - d_rel_gt).norm().item():.6f}")
+            print(f"  log_det forward       : {log_det_fwd.item():.4f}")
+
+            # Check translation latents vs N(0,1) 
+            latentD = reaction_model.latentD
+            z_trans = z_base[:, latentD:latentD + 3]
+            z_rot   = z_base[:, latentD + 3:]
+            z_pose  = z_base[:, :latentD]
+            print(f"  z_base trans (should be ~N(0,1)): {z_trans.cpu()}")
+            print(f"  z_base pose  mean={z_pose.mean().item():.3f} std={z_pose.std().item():.3f}")
+
+            # Normalised d_rel to confirm stats are applied 
+            d_norm = (d_rel_gt - reaction_model.trans_mean) / (reaction_model.trans_std + 1e-8)
+            print(f"  d_rel normalised      : {d_norm.cpu()}")
+            print(f"  trans_mean            : {reaction_model.trans_mean.cpu()}")
+            print(f"  trans_std             : {reaction_model.trans_std.cpu()}")
+
+        # Ground truth
         export_single_pair_obj(
             bm=bm,
             poseA=poseA_b.cpu(), poseB=poseB_b.cpu(),
@@ -161,7 +206,7 @@ def main():
             tag=f"{frame_id}/GT_frame",
         )
 
-        # ---- VPoser encode→decode reconstruction ----
+        # VPoser encode→decode reconstruction 
         with torch.no_grad():
             poseB_decoded = vp.decode(vp.encode(poseB_b).mean)["pose_body"]
 
@@ -175,39 +220,37 @@ def main():
             tag=f"{frame_id}/VPoser_decoded",
         )
 
-        # ---- Diverse proxemics-aware samples ----
+        # Diverse proxemics-aware samples 
         with torch.no_grad():
             poseB_random, d_rel_samples, R_rel_samples, log_prob = \
                 reaction_model.sample_reaction(
                     poseA_b,
                     trans_A=trA_b,
-                    rot_A=rot_A_mat,    # pass matrix directly — already converted
+                    rot_A=rot_A_mat,
                     n_samples=n_random_samples,
+                    temperature=temperature
                 )
-        # poseB_random  : [1, N, 21, 3]
-        # d_rel_samples : [1, N, 3]
-        # R_rel_samples : [1, N, 3, 3]
-        # log_prob      : [1, N]
 
-        # Move all sample tensors to CPU once before the loop
         poseB_random  = poseB_random.cpu()
         d_rel_samples = d_rel_samples.cpu()
         R_rel_samples = R_rel_samples.cpu()
         log_prob      = log_prob.cpu()
 
+        print(f"\n[Sampling Stats] {frame_id}")
+        print(f"  d_rel_samples mean : {d_rel_samples.squeeze(0).mean(0)}")
+        print(f"  d_rel_samples std  : {d_rel_samples.squeeze(0).std(0)}")
+        print(f"  log_prob range     : [{log_prob.min().item():.2f}, {log_prob.max().item():.2f}]")
+
         trans_B_world, rot_B_world = relative_to_world(
             trA_b.cpu(), rot_A_mat.cpu(), d_rel_samples, R_rel_samples
         )
-        # trans_B_world : [1, N, 3]
-        # rot_B_world   : [1, N, 3, 3]
 
         for s in range(n_random_samples):
-            poseB_s = poseB_random[0, s].unsqueeze(0)          # [1, 21, 3]
-            trB_s   = trans_B_world[0, s].unsqueeze(0)         # [1, 3]
-            # FIX: use the proper batched function instead of inline scalar math
+            poseB_s = poseB_random[0, s].unsqueeze(0)
+            trB_s   = trans_B_world[0, s].unsqueeze(0)
             goB_s   = rotation_matrix_to_axis_angle(
-                rot_B_world[0, s]                               # [3, 3] → [3]
-            ).unsqueeze(0)                                      # [1, 3]
+                rot_B_world[0, s]
+            ).unsqueeze(0)
 
             export_single_pair_obj(
                 bm=bm,
