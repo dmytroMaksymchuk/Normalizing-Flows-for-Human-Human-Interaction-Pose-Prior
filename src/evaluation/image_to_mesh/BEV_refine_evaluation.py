@@ -110,7 +110,7 @@ def main(debug_target=None):
 
     gpu_procs = []
     for wid in range(n_gpu_workers):
-        p = spawn_ctx.Process(target=worker, args=(task_queue, result_queue, cfg_dict, wid, "cuda:0"))
+        p = spawn_ctx.Process(target=worker, args=(task_queue, result_queue, cfg_dict, wid, "cuda:0", debug_target is not None))
         p.start()
         gpu_procs.append(p)
 

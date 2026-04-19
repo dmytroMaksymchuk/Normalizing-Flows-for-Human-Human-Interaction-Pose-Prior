@@ -12,11 +12,16 @@ class BEVRefineConfig:
     smplx_npz:  str = r"../../../external/smplx_repo/models/smplx/SMPLX_NEUTRAL.npz"
 
     # ── Model ─────────────────────────────────────────────────────────────────
-    cinn_ckpt_path: str = (
-        r"../../train/output/trained_models/cinn_proxemics/act-norm_perm_merge_ELU_64_6_window-30_cinn_proxemics/"
-        r"best-epoch=042-val/loss_total=10.6908.ckpt"
-    )
+    # cinn_ckpt_path: str = (
+    #     r"../../train/output/trained_models/cinn_proxemics/act-norm_perm_merge_ELU_64_6_window-30_cinn_proxemics/"
+    #     r"best-epoch=067-val/loss_total=9.2877.ckpt"
+    # )
+    cinn_ckpt_path: str = r"C:\TU_Delft\Thesis\dmytro-2025\src\train\output\trained_models\cinn_proxemics" \
+        r"\tr_go_upweighted_64_6_window-30_cinn_proxemics" \
+        r"\best-epoch=099-val/loss_total=-52.7389.ckpt"
     num_betas: int = 16
+    cinn_n_layers: int = 6
+    cinn_hidden_dim: int = 64
 
     # ── Dataset root ──────────────────────────────────────────────────────────
     dataset_root: str = r"E:\TUDelft\Thesis\Hi4D"
@@ -173,7 +178,7 @@ class BEVRefineConfig:
             val_ratio=0.1,
             split_seed=13,
             window_size=30,
-            include_patterns=("smplx*.npz",),
+            include_patterns=("smplx_npz/*.npz",),
             exclude_patterns=(),
         )
 

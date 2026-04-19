@@ -35,14 +35,15 @@ SPLIT_SEED   = 13
 WINDOW_SIZE  = 30
 INCLUDE_PATS = ("smplx*.npz",)
 
-# Optional camera filter — set to [] to run on every camera found on disk
+ONLY_PAIRS: list[str]   = []
+ONLY_SEQS: list[str]    = []
 ONLY_CAMERAS: list[str] = ["4", "40", "64"]
 
 # ── Parallelism ───────────────────────────────────────────────────────────────
 # Stage 1/3: I/O + numpy/torch threads (GIL is released for numpy ops).
 # Stage 2: concurrent transfer_model subprocesses. Keep low if GPU is shared.
 STAGE1_WORKERS = 6
-STAGE2_WORKERS = 3
+STAGE2_WORKERS = 5
 STAGE3_WORKERS = 4
 
 STAGE2_SKIP_COMPLETED: bool = False
@@ -436,6 +437,22 @@ def stage3_all_runs(runs: list[tuple[str, str, str]]):
 # ── Entry point ───────────────────────────────────────────────────────────────
 
 def main():
+    import argparse
+    global ONLY_PAIRS, ONLY_SEQS, ONLY_CAMERAS
+
+    # 1. Setup argument parsing to override configs from the command line
+    parser = argparse.ArgumentParser(description="Process BEV to SMPLX.")
+    parser.add_argument("--pairs", nargs="*", default=ONLY_PAIRS, help="Specific pairs to process (e.g. pair14 pair22)")
+    parser.add_argument("--seqs", nargs="*", default=ONLY_SEQS, help="Specific sequences to process (e.g. dance2)")
+    parser.add_argument("--cameras", nargs="*", default=ONLY_CAMERAS, help="Specific cameras to process (e.g. 4 40 64)")
+    args = parser.parse_args()
+
+    # Update global variables so discover_runs() uses the correct cameras
+
+    ONLY_PAIRS = args.pairs
+    ONLY_SEQS = args.seqs
+    ONLY_CAMERAS = args.cameras
+
     hi4d_root = Path(HI4D_ROOT)
     if not hi4d_root.exists():
         print(f"[ERROR] HI4D_ROOT does not exist: {hi4d_root}")
@@ -447,6 +464,20 @@ def main():
         print("[ERROR] No test sequences found.")
         sys.exit(1)
 
+    # 2. Filter the map to only include specified pairs and sequences
+    filtered_map = {}
+    for (pair, seq), frames in frame_map.items():
+        if ONLY_PAIRS and pair not in ONLY_PAIRS:
+            continue
+        if ONLY_SEQS and seq not in ONLY_SEQS:
+            continue
+        filtered_map[(pair, seq)] = frames
+    frame_map = filtered_map
+
+    if not frame_map:
+        print("[ERROR] No sequences matched the ONLY_PAIRS / ONLY_SEQS filters.")
+        sys.exit(1)
+
     pairs_summary: dict[str, list[str]] = defaultdict(list)
     for (pair, seq), frames in sorted(frame_map.items()):
         pairs_summary[pair].append(f"{seq}: {len(frames)} frame(s)")
@@ -456,6 +487,7 @@ def main():
         for entry in entries:
             print(f"    {entry}")
 
+    # The discover_runs function already filters out ONLY_CAMERAS
     runs = discover_runs(hi4d_root, frame_map)
     if not runs:
         print("No BEV outputs found.")
@@ -473,7 +505,7 @@ def main():
     stage3_all_runs(runs)
 
     print("\n=== Summary ===")
-    #print(f"Stage 1: {len(stage1_errors)} NPZ error(s)")
+    # print(f"Stage 1: {len(stage1_errors)} NPZ error(s)")
     print(f"Stage 2: {len(stage2_failures)} subprocess failure(s)")
     if stage2_failures:
         for lbl in stage2_failures:
