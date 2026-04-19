@@ -247,7 +247,7 @@ class RealNVP(nn.Module):
         log_px = log_pz + log_det
         return log_px
 
-    def sample(self, c, n_samples=1):
+    def sample(self, c, n_samples=1, temperature=1.0):
         """
         Sample from p(x | c).
 
@@ -262,7 +262,7 @@ class RealNVP(nn.Module):
         device = c.device
 
         # Sample z ~ N(0, I)
-        z = torch.randn(batch_size, n_samples, self.dim, device=device)
+        z = torch.randn(batch_size, n_samples, self.dim, device=device) * temperature
 
         c_expanded = c.unsqueeze(1).expand(batch_size, n_samples, self.condition_dim)
 

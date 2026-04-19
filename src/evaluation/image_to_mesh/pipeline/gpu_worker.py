@@ -16,7 +16,7 @@ def worker(task_queue, result_queue, cfg_dict, worker_id, device_str="cuda:0", d
 
     cfg = BEVRefineConfig(**cfg_dict)
     vp = load_vposer(cfg.vposer_dir, device)
-    reaction_model = load_my_model(cfg.cinn_ckpt_path, vp, device)
+    reaction_model = load_my_model(cfg.cinn_ckpt_path, vp, device, n_layers=cfg.cinn_n_layers, hidden_dim=cfg.cinn_hidden_dim)
     comparator = BodyReconstructionComparator(cfg)
 
     while True:

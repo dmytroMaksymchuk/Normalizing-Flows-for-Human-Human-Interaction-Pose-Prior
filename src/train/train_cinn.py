@@ -4,10 +4,12 @@ os.environ["WANDB_CORE_DEBUG"] = "true"
 os.environ["WANDB__SERVICE_WAIT"] = "300"
 
 
-hidden_dim = 64
-n_layers = 6
+hidden_dim = 128
+n_layers = 12
 window_size = 30
-experiment_name = f"act-norm_perm_merge_ELU_{hidden_dim}_{n_layers}_window-{window_size}_cinn_proxemics"
+experiment_name = f"tr_10_go_6_upweighted_{hidden_dim}_{n_layers}_window-{window_size}_cinn_proxemics"
+#experiment_name = f"tr_go_upweighted_{hidden_dim}_{n_layers}_window-{window_size}_cinn_proxemics"
+#experiment_name = "test2"
 
 import wandb
 run = wandb.init(
@@ -30,8 +32,9 @@ from callbacks.visualization import VisualizationCallback
 
 
 VPOSER_DIR  = r"../../external/vposer/V02_05"
-SMPLX_NPZ   = r"../../external/smplx_repo/models/smplx/SMPLX_NEUTRAL.npz"
+# SMPLX_NPZ   = r"../../external/smplx_repo/models/smplx/SMPLX_NEUTRAL.npz"
 HI4D_ROOT   = r"E://TUDelft/Thesis/Hi4D"
+# HI4D_ROOT   = r"F://Hi4D"
 OUT_VIS_DIR = r"./output/debug_CINN_proxemics"
 CKPT_DIR    = f"./output/trained_models/cinn_proxemics/{experiment_name}"
 os.makedirs(CKPT_DIR, exist_ok=True)
@@ -60,6 +63,7 @@ def main():
     dm = Hi4DDataModule(
         hi4d_root=HI4D_ROOT,
         batch_size=256,
+        include_patterns=("smplx_npz/*.npz",),
         exclude_patterns=EXCLUDE,
         num_workers=0,
         seed=SEED,
@@ -106,6 +110,8 @@ def main():
         default_root_dir=CKPT_DIR,
         logger=wandb_logger,
     )
+
+    print("trans_mean:", trans_mean, "trans_std:", trans_std)
 
     trainer.fit(module, datamodule=dm)
     trainer.test(module, datamodule=dm, ckpt_path="best")

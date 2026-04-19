@@ -5,6 +5,7 @@ import torch.optim as optim
 
 from evaluation.image_to_mesh.body_reconstruciton_comparison import BodyReconstructionComparator
 from evaluation.image_to_mesh.pipeline.utils import _smplx_joints_2d_batch
+from evaluation.image_to_mesh.utils import wrap_axis_angle
 from evaluation.utils import to_batch_tensors
 
 
@@ -34,7 +35,10 @@ def denoise_batch_simultaneous(
     batches = [to_batch_tensors(p, device) for p in pairs]
 
     poseA_org = torch.cat([b["poseA"] for b in batches], dim=0)
+    poseA_org = wrap_axis_angle(poseA_org)
     poseB_org = torch.cat([b["poseB"] for b in batches], dim=0)
+    poseB_org = wrap_axis_angle(poseB_org)
+
     goA_org   = torch.cat([b["goA"]   for b in batches], dim=0)
     goB_org   = torch.cat([b["goB"]   for b in batches], dim=0)
     trA_org   = torch.cat([b["trA"]   for b in batches], dim=0)

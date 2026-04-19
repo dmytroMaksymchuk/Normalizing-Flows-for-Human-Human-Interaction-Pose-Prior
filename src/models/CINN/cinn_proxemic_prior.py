@@ -165,7 +165,7 @@ class ReactionPrior(nn.Module):
         }
 
     @torch.no_grad()
-    def sample_reaction(self, poseA, trans_A, rot_A, n_samples=1):
+    def sample_reaction(self, poseA, trans_A, rot_A, n_samples=1, temperature=1.0):
         """
         Sample diverse reactions given person A's pose and root transform.
 
@@ -177,7 +177,7 @@ class ReactionPrior(nn.Module):
         """
         z_A = self.encode_pose(poseA)  # [B, latentD]
 
-        joint_samples, log_prob = self.flow.sample(c=z_A, n_samples=n_samples) #[B, n_samples, joint_dim]
+        joint_samples, log_prob = self.flow.sample(c=z_A, n_samples=n_samples, temperature=temperature)
 
         B, N, _ = joint_samples.shape
         joint_flat = joint_samples.reshape(B * N, self.joint_dim)
@@ -202,7 +202,7 @@ class ReactionPrior(nn.Module):
             log_prob,
         )
 
-def reaction_prior_loss(out, lambda_sym=1.0):
+def reaction_prior_loss(out, lambda_sym=1.0, latentD=32):
     """
     NLL loss for joint flow p(z_B, d_rel, r_rel | z_A).
     """
