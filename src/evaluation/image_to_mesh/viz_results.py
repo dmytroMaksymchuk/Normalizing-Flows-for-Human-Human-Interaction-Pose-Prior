@@ -6,7 +6,7 @@ import seaborn as sns
 import numpy as np
 
 
-def create_enhanced_visualizations(summary_csv_path=None, frames_dir=None, output_dir="visualizations"):
+def create_enhanced_visualizations(summary_csv_path=None, frames_dir=None, output_dir="output/visualizations"):
     os.makedirs(output_dir, exist_ok=True)
     sns.set_theme(style="whitegrid", palette="deep")
 
@@ -71,11 +71,7 @@ def _plot_frame_distributions(frames_dir, output_dir):
     full_df = pd.concat(data, ignore_index=True)
     if 'metric' not in full_df.columns: return
 
-    # 2. Histogram of Gains
-    main_metrics = ['pcc_pose', 'l2_pose', 'chamfer_distance']
-    metrics_present = [m for m in main_metrics if m in full_df['metric'].values]
-    if not metrics_present:
-        metrics_present = full_df['metric'].unique()[:11]
+    metrics_present = full_df['metric'].unique()[:11]
 
     fig, axes = plt.subplots(len(metrics_present), 1, figsize=(10, 4 * len(metrics_present)))
     if len(metrics_present) == 1: axes = [axes]
@@ -89,13 +85,13 @@ def _plot_frame_distributions(frames_dir, output_dir):
         ax.set_xlabel('Gain (Positive = Refinement Helped)', fontsize=11)
 
     plt.tight_layout()
-    plt.savefig(os.path.join(output_dir, '02_gain_histograms.png'), dpi=300)
+    plt.savefig(os.path.join(output_dir, '02_gain_histograms.png'), dpi=300, bbox_inches='tight')
     plt.close()
 
 
 if __name__ == '__main__':
     # Update these paths to match your folder structure
     create_enhanced_visualizations(
-        summary_csv_path='output/summary_ldata0.0001_lprior0.01.csv',
-        frames_dir='output/'
+        summary_csv_path='output/BEV_refine_simultaneous_64_6_unweighted/summary_ldata0.0001_lprior0.01.csv',
+        frames_dir='output/BEV_refine_simultaneous_64_6_unweighted/'
     )

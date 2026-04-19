@@ -343,3 +343,24 @@ def extract_joints_from_source(source_type, source_path=None, body_model=None, *
 
     else:
         raise ValueError(f"Unknown source_type: {source_type}")
+
+
+def wrap_axis_angle(pose: torch.Tensor) -> torch.Tensor:
+    """
+    Wrap axis-angle vectors so their norm stays in [0, π].
+    pose: (..., 3) or (..., 63)
+    """
+    orig_shape = pose.shape
+    pose = pose.reshape(-1, 3)
+
+    angle = pose.norm(dim=-1, keepdim=True)
+    axis = pose / angle.clamp(min=1e-8)
+
+    angle_wrapped = (angle + torch.pi) % (2 * torch.pi) - torch.pi
+
+    # Flip axis for negative angles
+    flip = (angle_wrapped < 0).float()
+    angle_wrapped = angle_wrapped.abs()
+    axis = axis * (1 - 2 * flip)
+
+    return (axis * angle_wrapped).reshape(orig_shape)

@@ -96,4 +96,6 @@ def find_worst_performing_frames(frames_dir, metric='joint_pa_mpjpe', top_n=5):
         print(f"   Path: {row['file_path']}\n")
 
 if __name__ == '__main__':
-    find_worst_performing_frames(frames_dir='output/')
+    #metric = 'joint_pa_mpjpe'
+    metric = 'pa_mpjpe_mean'
+    find_worst_performing_frames(frames_dir='output/BEV_refine_simultaneous_64_6_unweighted', top_n=10, metric=metric)

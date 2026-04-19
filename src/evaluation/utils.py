@@ -24,14 +24,14 @@ def load_vposer(vposer_dir: str, device: str):
     return vp.to(device).eval()
 
 
-def load_my_model(my_ckpt_path: str, vposer, device: str):
+def load_my_model(my_ckpt_path: str, vposer, device: str, n_layers=6, hidden_dim=64):
     pl_module = CINNProxemicsModule.load_from_checkpoint(
         my_ckpt_path,
         map_location=device,
         vposer=vposer,
         latentD=int(vposer.latentD),
-        n_layers=6,
-        hidden_dim=64,
+        n_layers=n_layers,
+        hidden_dim=hidden_dim
     )
     return pl_module.model.to(device).eval()
 

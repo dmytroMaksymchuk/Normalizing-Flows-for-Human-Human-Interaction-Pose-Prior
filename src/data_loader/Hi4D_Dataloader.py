@@ -23,7 +23,7 @@ class Hi4DMultiSequence(Dataset):
     def __init__(
             self,
             hi4d_root: str,
-            include_patterns: tuple = ("*/*/smpl/*.npz", "*/smpl/*.npz"),
+            include_patterns: tuple = ("*/*/smplx_npz/*.npz", "*/smplx_npz/*.npz"),
             exclude_patterns: tuple = (),
             verbose: bool = True,
     ):
@@ -38,8 +38,6 @@ class Hi4DMultiSequence(Dataset):
         files = []
         for pat in include_patterns:
             files.extend(self.hi4d_root.glob(pat))
-        if not files:
-            files = list(self.hi4d_root.rglob("smpl/*.npz"))
 
         if exclude_patterns:
             excl = tuple(exclude_patterns)
@@ -74,13 +72,13 @@ class Hi4DMultiSequence(Dataset):
 
         # Process frame A (index 0)
         poseA = torch.from_numpy(body_pose[0, :63].reshape(21, 3))
-        goA = torch.from_numpy(global_orient[0])
+        goA = torch.from_numpy(global_orient[0].reshape(1, 3))
         trA = torch.from_numpy(transl[0])
         betasA = torch.from_numpy(betas[0])
 
         # Process frame B (index 1)
         poseB = torch.from_numpy(body_pose[1, :63].reshape(21, 3))
-        goB = torch.from_numpy(global_orient[1])
+        goB = torch.from_numpy(global_orient[1].reshape(1, 3))
         trB = torch.from_numpy(transl[1])
         betasB = torch.from_numpy(betas[1])
 
