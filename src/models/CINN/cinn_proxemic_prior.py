@@ -52,7 +52,15 @@ class ReactionPrior(nn.Module):
     TRANS_DIM = 3
     ROT_DIM = 6
 
-    def __init__(self, vposer, latentD, hidden_dim=128, n_layers=4):
+    def __init__(
+        self,
+        vposer,
+        latentD,
+        hidden_dim=128,
+        n_layers=4,
+        use_cond_encoder=False,
+        use_cond_base=False,
+    ):
         super().__init__()
         self.vposer = vposer
         self.vposer.eval()
@@ -69,7 +77,9 @@ class ReactionPrior(nn.Module):
             dim=self.joint_dim,  # now predicts z_B + d_rel + r_rel jointly
             condition_dim=self.latentD,
             hidden_dim=hidden_dim,
-            n_layers=n_layers
+            n_layers=n_layers,
+            use_cond_encoder=use_cond_encoder,
+            use_cond_base=use_cond_base,
         )
 
     def set_translation_stats(self, mean: torch.Tensor, std: torch.Tensor):
@@ -145,27 +155,25 @@ class ReactionPrior(nn.Module):
         target_BA = self._pack(z_B, d_rel, r_rel_6d)  # [B, joint_dim]
 
         # Forward direction: p(z_B, d_rel, r_rel | z_A)
-        z_base_BA, log_det_BA = self.flow.forward(target_BA, c=z_A)
+        log_prob_BA = self.flow.log_prob(target_BA, c=z_A)
 
         # Symmetric direction: p(z_A, d_rel_inv, r_rel_inv | z_B)
         # Invert the relative transform for the symmetric case
         d_rel_inv, r_rel_6d_inv = self.compute_relative_transform(trans_B, rot_B, trans_A, rot_A)
         target_AB = self._pack(z_A, d_rel_inv, r_rel_6d_inv)
-        z_base_AB, log_det_AB = self.flow.forward(target_AB, c=z_B)
+        log_prob_AB = self.flow.log_prob(target_AB, c=z_B)
 
         return {
             "z_A": z_A,
             "z_B": z_B,
             "d_rel": d_rel,
             "r_rel_6d": r_rel_6d,
-            "z_base_BA": z_base_BA,
-            "log_det_BA": log_det_BA,
-            "z_base_AB": z_base_AB,
-            "log_det_AB": log_det_AB,
+            "log_prob_BA": log_prob_BA,
+            "log_prob_AB": log_prob_AB,
         }
 
     @torch.no_grad()
-    def sample_reaction(self, poseA, trans_A, rot_A, n_samples=1, temperature=1.0):
+    def sample_reaction(self, poseA, trans_A, rot_A, n_samples=1, temperature=1.0, custom_mu=None):
         """
         Sample diverse reactions given person A's pose and root transform.
 
@@ -177,7 +185,7 @@ class ReactionPrior(nn.Module):
         """
         z_A = self.encode_pose(poseA)  # [B, latentD]
 
-        joint_samples, log_prob = self.flow.sample(c=z_A, n_samples=n_samples, temperature=temperature)
+        joint_samples, log_prob = self.flow.sample(c=z_A, n_samples=n_samples, temperature=temperature, custom_mu=custom_mu)
 
         B, N, _ = joint_samples.shape
         joint_flat = joint_samples.reshape(B * N, self.joint_dim)
@@ -206,21 +214,14 @@ def reaction_prior_loss(out, lambda_sym=1.0, latentD=32):
     """
     NLL loss for joint flow p(z_B, d_rel, r_rel | z_A).
     """
-    dim = out["z_base_BA"].shape[1]
-
-    def nll(z_base, log_det):
-        log_pz = -0.5 * torch.sum(z_base ** 2, dim=1) \
-                 - 0.5 * dim * torch.log(torch.tensor(2 * 3.14159265359, device=z_base.device))
-        return -(log_pz + log_det).mean()
-
-    nll_BA = nll(out["z_base_BA"], out["log_det_BA"])
-    nll_AB = nll(out["z_base_AB"], out["log_det_AB"])
+    nll_BA = -out["log_prob_BA"].mean()
+    nll_AB = -out["log_prob_AB"].mean()
 
     loss = nll_BA + lambda_sym * nll_AB
 
     logs = {
-        "loss_AB": nll_BA.item(),
-        "loss_BA": nll_AB.item(),
+        "loss_BA": nll_BA.item(),
+        "loss_AB": nll_AB.item(),
         "loss_total": loss.item(),
     }
 

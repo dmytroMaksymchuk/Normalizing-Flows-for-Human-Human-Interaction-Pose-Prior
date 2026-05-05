@@ -21,28 +21,26 @@ def smplx_interaction_collate_batch(batch: list):
         frame_id=[b.frame_id for b in batch],
     )
 
-
 class Hi4DDataModule(pl.LightningDataModule):
     """
     Window-based data module for Hi4D.
 
     Pipeline:
-      1. Discover all leaf sequence directories under hi4d_root.
+      1. Discover all sequence directories under hi4d_root.
       2. For each sequence, slice its frames into non-overlapping windows
          of `window_size` frames (partial tail windows are dropped).
-      3. Collect ALL windows from ALL sequences into one list.
+      3. Collect all windows from all sequences into one list.
       4. Shuffle the window list with a fixed seed.
-      5. Split the WINDOW list (not frames, not sequences) into
-         train / val / test by ratio.
+      5. Split the WINDOW list into train / val / test by ratio.
 
     This avoids pure random-frame leakage while still giving a large enough
     pool of test windows even when the total sequence count is small (~100).
 
-    Hi4D directory structure assumed:
+    Hi4D directory structure:
         <hi4d_root>/
             pair01/
-                hug01/   <-- one sequence
-                talk01/  <-- another sequence
+                hug01/   
+                talk01/  
             pair02/
                 ...
     """
@@ -62,12 +60,9 @@ class Hi4DDataModule(pl.LightningDataModule):
         super().__init__()
         self.save_hyperparameters()
 
-    # ------------------------------------------------------------------
-    # Internals
-    # ------------------------------------------------------------------
 
     def _discover_sequences(self) -> list:
-        """Return sorted list of leaf sequence directories (pair<N>/<action>/)."""
+        """Return sorted list of sequence directories (pair<N>/<action>/)."""
         candidates = sorted(glob.glob(
             os.path.join(self.hparams.hi4d_root, "*", "*")
         ))
@@ -92,12 +87,8 @@ class Hi4DDataModule(pl.LightningDataModule):
             windows.append(Subset(seq_ds, list(range(start, start + W))))
         return windows
 
-    # ------------------------------------------------------------------
-    # Setup
-    # ------------------------------------------------------------------
-
     def setup(self, stage=None):
-        # 1. Load one Hi4DMultiSequence per leaf sequence directory
+        # 1. Load one Hi4DMultiSequence per sequence directory
         seq_dirs = self._discover_sequences()
         all_windows = []
 
@@ -145,10 +136,7 @@ class Hi4DDataModule(pl.LightningDataModule):
         self.val_ds   = ConcatDataset(val_windows)
         self.test_ds  = ConcatDataset(test_windows)
 
-    # ------------------------------------------------------------------
     # Translation stats (train split only)
-    # ------------------------------------------------------------------
-
     def compute_translation_stats(self, device="cpu"):
         """
         Compute per-axis mean and std of d_rel (relative root translation
@@ -183,10 +171,7 @@ class Hi4DDataModule(pl.LightningDataModule):
         print(f"[Hi4DDataModule] Translation stats | mean={mean} | std={std}")
         return mean, std
 
-    # ------------------------------------------------------------------
     # DataLoaders
-    # ------------------------------------------------------------------
-
     def _loader(self, ds, shuffle: bool) -> DataLoader:
         return DataLoader(
             ds,

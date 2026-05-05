@@ -33,7 +33,7 @@ def find_worst_performing_frames(frames_dir, metric='joint_pa_mpjpe', top_n=5):
                     pair = part
                     if i + 1 < len(path_parts):
                         category = "".join([c for c in path_parts[i+1] if not c.isdigit()])
-                    if i + 2 < len(path_parts) and "cam" in path_parts[i+2].lower() or path_parts[i+2].isdigit():
+                    if i + 2 < len(path_parts) and ("cam" in path_parts[i + 2].lower() or path_parts[i + 2].isdigit()):
                         cam = path_parts[i+2]
                     break
 

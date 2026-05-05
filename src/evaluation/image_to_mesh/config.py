@@ -1,24 +1,25 @@
 from dataclasses import dataclass, field
+import re
 from pathlib import Path
-
-from evaluation.utils import build_windowed_test_split
 
 
 @dataclass
 class BEVRefineConfig:
 
-    # ── Fixed paths (don't change) ────────────────────────────────────────────
+    # ── Fixed paths ────────────────────────────────────────────────
     vposer_dir: str = r"../../../external/vposer/V02_05"
     smplx_npz:  str = r"../../../external/smplx_repo/models/smplx/SMPLX_NEUTRAL.npz"
 
     # ── Model ─────────────────────────────────────────────────────────────────
+    cinn_ckpt_path: str = r"C:\TU_Delft\Thesis\dmytro-2025\output\trained_models\cinn_proxemics\aug_online_64_6_window-30_cinn_proxemics\best-epoch=080-val/loss_total=9.4367.ckpt"
+
     # cinn_ckpt_path: str = (
     #     r"../../train/output/trained_models/cinn_proxemics/act-norm_perm_merge_ELU_64_6_window-30_cinn_proxemics/"
     #     r"best-epoch=067-val/loss_total=9.2877.ckpt"
     # )
-    cinn_ckpt_path: str = r"C:\TU_Delft\Thesis\dmytro-2025\src\train\output\trained_models\cinn_proxemics" \
-        r"\tr_go_upweighted_64_6_window-30_cinn_proxemics" \
-        r"\best-epoch=099-val/loss_total=-52.7389.ckpt"
+    # cinn_ckpt_path: str = r"C:\TU_Delft\Thesis\dmytro-2025\src\train\output\trained_models\cinn_proxemics" \
+    #     r"\tr_go_upweighted_64_6_window-30_cinn_proxemics" \
+    #     r"\best-epoch=099-val/loss_total=-52.7389.ckpt"
     num_betas: int = 16
     cinn_n_layers: int = 6
     cinn_hidden_dim: int = 64
@@ -42,11 +43,17 @@ class BEVRefineConfig:
     path_to_bev = "*/*/bev_test/*/smplx_npz"
 
     # ── Output ────────────────────────────────────────────────────────────────
-    out_vis_dir: str = r"./output/BEV_refine_simultaneous"
+    out_vis_dir: str = r"./output/tpose/BEV_refine_simultaneous_augmented"
+    run_name: str | None = "added_openpose"
 
     # ── Optimization parameters ───────────────────────────────────────────────
-    lambda_data:   float = 1e-4
+    lambda_data:   float = 1e-2
     lambda_priors: tuple = (1e-2,)
+    use_openpose_loss: bool = True
+    openpose_loss_mode: str = "replace"  # "aux" | "replace"
+    lambda_openpose: float = 1.0
+    openpose_conf_threshold: float = 0.2
+    openpose_use_confidence_weights: bool = True
     steps:         int   = 100
     lr:            float = 1e-2
     lr_go:         float = 1e-3
@@ -54,7 +61,68 @@ class BEVRefineConfig:
     grad_clip:     float = 0.0
     verbose_every: int   = 10
 
-    # ── Path helpers ──────────────────────────────────────────────────────────
+    # OpenPose JSON discovery
+    openpose_rel_patterns: tuple[str, ...] = (
+        "{pair}/{category}/openpose/{cam_id}/{frame_short}_keypoints.json",
+        "{pair}/{category}/openpose/{cam_id}/{frame_short}.json",
+        "{pair}/{category}/images/{cam_id}/openpose_json/{frame_short}_keypoints.json",
+        "{pair}/{category}/images/{cam_id}/json/{frame_short}_keypoints.json",
+    )
+
+    init_mode: str = "bev"  # "bev" | "tpose"
+    tpose_center_transl: tuple[float, float, float] | None = None
+
+    def __post_init__(self):
+        repo_root = Path(__file__).resolve().parents[3]
+        config_dir = Path(__file__).resolve().parent
+        self.vposer_dir = str(self._resolve_path(self.vposer_dir, repo_root, config_dir))
+        self.smplx_npz = str(self._resolve_path(self.smplx_npz, repo_root, config_dir))
+        self.cinn_ckpt_path = str(self._resolve_path(self.cinn_ckpt_path, repo_root, config_dir))
+        self.dataset_root = str(self._resolve_path(self.dataset_root, repo_root, config_dir))
+
+        base_out_dir = self._resolve_path(self.out_vis_dir, repo_root, config_dir)
+        if not self.run_name:
+            self.run_name = self._default_run_name()
+        self.out_vis_dir = str(base_out_dir / self.run_name)
+
+    @staticmethod
+    def _slugify(value: str) -> str:
+        value = value.strip().lower()
+        value = re.sub(r"[^a-zA-Z0-9._-]+", "_", value)
+        value = re.sub(r"_+", "_", value).strip("_")
+        return value or "run"
+
+    @staticmethod
+    def _fmt_float(value: float) -> str:
+        return str(value).replace("-", "m").replace("+", "p").replace(".", "d")
+
+    def _default_run_name(self) -> str:
+        ckpt = Path(self.cinn_ckpt_path)
+        model_tag = self._slugify(f"{ckpt.parent.name}_{ckpt.stem}")
+        op_tag = self._slugify(self.openpose_loss_mode if self.use_openpose_loss else "openpose_off")
+        ldata_tag = self._fmt_float(self.lambda_data)
+        lprior_tag = "-".join(self._fmt_float(float(x)) for x in self.lambda_priors)
+
+        return self._slugify(
+            f"{model_tag}_op-{op_tag}_ld-{ldata_tag}_lp-{lprior_tag}"
+        )
+
+    @staticmethod
+    def _resolve_path(path_value: str, repo_root: Path, config_dir: Path) -> Path:
+        p = Path(path_value)
+        if p.is_absolute():
+            return p
+
+        cand_cfg = (config_dir / p).resolve()
+        if cand_cfg.exists():
+            return cand_cfg
+
+        cand_repo = (repo_root / p).resolve()
+        if cand_repo.exists():
+            return cand_repo
+
+        return p
+
 
     def _bev_npz_dir(self, pair: str, category: str, cam_id: int) -> Path:
         return Path(self.dataset_root) / pair / category / "bev_test" / str(cam_id) / "smplx_npz"
@@ -88,6 +156,26 @@ class BEVRefineConfig:
 
     def frame_out_dir(self, pair: str, category: str, cam_id: int, frame_id: str) -> str:
         return str(Path(self.out_vis_dir) / pair / category / str(cam_id) / frame_id)
+
+    def openpose_json_candidates(self, pair: str, category: str, frame_id: str, cam_id: int) -> list[Path]:
+        frame_short = frame_id[:6]
+        out: list[Path] = []
+        root = Path(self.dataset_root)
+        for rel in self.openpose_rel_patterns:
+            out.append(root / rel.format(
+                pair=pair,
+                category=category,
+                cam_id=cam_id,
+                frame_id=frame_id,
+                frame_short=frame_short,
+            ))
+        return out
+
+    def openpose_json_path(self, pair: str, category: str, frame_id: str, cam_id: int) -> str | None:
+        for cand in self.openpose_json_candidates(pair, category, frame_id, cam_id):
+            if cand.is_file():
+                return str(cand)
+        return None
 
     # ── Discovery ─────────────────────────────────────────────────────────────
 

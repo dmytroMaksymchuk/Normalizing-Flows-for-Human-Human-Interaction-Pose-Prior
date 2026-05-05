@@ -132,6 +132,16 @@ def load_npz_as_dict(npz_path: str, num_betas: int = 16) -> dict:
 
 # ── Metrics CSV ───────────────────────────────────────────────────────────────
 
+def _metric_higher_is_better(metric_name: str) -> bool:
+    return metric_name.startswith("pcc_")
+
+
+def _metric_gain(metric_name: str, bev_value: float, refined_value: float) -> float:
+    # Positive gain always means refinement improved.
+    if _metric_higher_is_better(metric_name):
+        return refined_value - bev_value
+    return bev_value - refined_value
+
 def save_metrics_csv(csv_path, frame_id, lambda_data, lambda_prior, bev_metrics, refined_metrics):
     fieldnames = ["frame_id", "lambda_data", "lambda_prior", "metric", "bev", "refined", "gain", "status"]
 
@@ -142,7 +152,7 @@ def save_metrics_csv(csv_path, frame_id, lambda_data, lambda_prior, bev_metrics,
         for k in bev_metrics.keys():
             bev_v = float(bev_metrics[k])
             ref_v = float(refined_metrics[k])
-            gain = bev_v - ref_v
+            gain = _metric_gain(k, bev_v, ref_v)
             writer.writerow({
                 "frame_id":     frame_id,
                 "lambda_data":  lambda_data,

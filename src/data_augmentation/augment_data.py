@@ -6,12 +6,12 @@ import torch
 from torch.utils.data import DataLoader
 from tqdm import tqdm
 
-from human_body_prior.tools.model_loader import load_model
-from human_body_prior.models.vposer_model import VPoser
-from human_body_prior.body_model.body_model import BodyModel
+from external.human_body_prior.tools.model_loader import load_model
+from external.human_body_prior.models.vposer_model import VPoser
+from external.human_body_prior.body_model.body_model import BodyModel
 
 from data_loader.Hi4D_Dataloader import Hi4DMultiSequence, SMPLX_Interaction
-from train.CINN.datamodule import smplx_interaction_collate
+from train.CINN.datamodule import smplx_interaction_collate_batch
 
 from utils import random_small_rotation, axis_angle_to_matrix, matrix_to_axis_angle, write_obj, write_combined_obj
 
@@ -94,7 +94,7 @@ class DataAugmentor:
             batch_size=self.batch_size,
             shuffle=False,
             num_workers=0,
-            collate_fn=smplx_interaction_collate,
+            collate_fn=smplx_interaction_collate_batch,
         )
 
         total_saved = 0

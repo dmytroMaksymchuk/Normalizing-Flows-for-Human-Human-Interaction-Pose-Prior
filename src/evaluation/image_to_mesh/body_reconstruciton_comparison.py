@@ -13,7 +13,7 @@ from evaluation.image_to_mesh.utils import load_hi4d_camera, load_npz_as_dict, t
 from evaluation.image_to_mesh.visualize_utils import visualize_points_on_image
 from external.human_body_prior.body_model.body_model import BodyModel
 
-from metrics import eval_two_person
+from evaluation.image_to_mesh.metrics import eval_two_person
 
 DEFAULT_NUM_JOINTS = 22
 DEFAULT_FOV_DEG = 60.0
@@ -143,10 +143,6 @@ def render_mesh_overlay(
     return cv2.addWeighted(overlay, alpha, image, 1.0 - alpha, 0.0)
 
 
-# ---------------------------------------------------------------------------
-# SMPLXAdapter
-# ---------------------------------------------------------------------------
-
 class SMPLXAdapter:
     def __init__(self, model_path: str, num_betas: int):
         self.body_model = BodyModel(model_path, num_betas=num_betas).to("cpu")
@@ -160,11 +156,6 @@ class SMPLXAdapter:
                 trans=params.transl.reshape(1, 3).cpu(),
                 betas=params.betas.cpu(),
             )
-
-
-# ---------------------------------------------------------------------------
-# BodyReconstructionComparator
-# ---------------------------------------------------------------------------
 
 class BodyReconstructionComparator:
     def __init__(self, cfg: BEVRefineConfig, body_model_smplx: Optional[BodyModel] = None):
@@ -439,8 +430,6 @@ class BodyReconstructionComparator:
             betasA, betasB,
             root_idx: int = 0,
     ) -> dict[str, float]:
-        from metrics import eval_two_person
-
         # ── 1. Run body model on predicted (BEV/refined) params ──────────────────
         def _mk_params(pose, go, tr, betas, label):
             return PersonSMPLXParams(

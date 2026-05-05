@@ -9,14 +9,14 @@ from dataclasses import asdict
 from tqdm import tqdm
 import csv
 
-from pipeline.results_accumulator import ResultsAccumulator
-from pipeline.utils import _to_np
-from pipeline.visualization import _viz_init, _viz_task
-from pipeline.gpu_worker import worker
+from evaluation.image_to_mesh.pipeline.results_accumulator import ResultsAccumulator
+from evaluation.image_to_mesh.pipeline.utils import _to_np
+from evaluation.image_to_mesh.pipeline.visualization import _viz_init, _viz_task
+from evaluation.image_to_mesh.pipeline.gpu_worker import worker
 
 from evaluation.image_to_mesh.config import BEVRefineConfig
 from evaluation.image_to_mesh.eval_losses import compute_pcc
-from src.evaluation.image_to_mesh.body_reconstruciton_comparison import BodyReconstructionComparator
+from evaluation.image_to_mesh.body_reconstruciton_comparison import BodyReconstructionComparator
 from evaluation.image_to_mesh.utils import save_metrics_csv
 from src.utils.utils import export_single_pair_obj
 
@@ -34,10 +34,11 @@ def _is_complete(cfg: BEVRefineConfig, pair: str, category: str, cam_id: int, fr
     return all(os.path.isfile(p) for p in expected)
 
 
-def main(debug_target=None):
-    cfg = BEVRefineConfig()
+def main(debug_target=None, run_name=None):
+    cfg = BEVRefineConfig(run_name=run_name)
     device = "cuda" if torch.cuda.is_available() else "cpu"
     print(f"Using device: {device}")
+    print(f"Output directory: {cfg.out_vis_dir}")
 
     os.makedirs(cfg.out_vis_dir, exist_ok=True)
     comparator_main = BodyReconstructionComparator(cfg)
@@ -54,7 +55,7 @@ def main(debug_target=None):
                 r[0] == d_pair and
                 r[1] == d_cat and
                 str(r[2]) == str(d_cam) and
-                r[3] == d_frame]
+                r[3][:6] == d_frame]
         print(f"\n[DEBUG MODE] Isolated to 1 specific frame: {debug_target}\n")
 
         if not runs:
@@ -145,11 +146,9 @@ def main(debug_target=None):
         cam_id    = res["cam_id"]
         frame_id  = res["frame_id"]
         l_prior   = res["lambda_prior"]
-        bev       = res["bev"]
+        init      = res["init"]
         gt        = res["gt"]
 
-        # ▼▼▼ BUG FIX: results from worker are numpy arrays; wrap back to
-        #     tensors so .cpu() and torch operations work correctly.
         refinedA  = torch.from_numpy(res["poseA_ref"])
         refinedB  = torch.from_numpy(res["poseB_ref"])
         go_A_ref  = torch.from_numpy(res["go_A"])
@@ -164,40 +163,40 @@ def main(debug_target=None):
             vposer_A = torch.from_numpy(res["vposer_A"])
             vposer_B = torch.from_numpy(res["vposer_B"])
 
-            # Export the pure VPoser mesh right here!
+            # Export the pure VPoser mesh 
             export_single_pair_obj(
                 bm=bm,
                 out_dir=out_dir,
                 tag=f"{frame_id}_DEBUG_VPoser_Only",
                 poseA=vposer_A,
                 poseB=vposer_B,
-                goA=res["bev"]["goA"],  # Use original global orient
-                goB=res["bev"]["goB"],
-                trA=res["bev"]["trA"],  # Use original translation
-                trB=res["bev"]["trB"],
-                betasA=torch.tensor(res["bev"]["betasA"]),
-                betasB=torch.tensor(res["bev"]["betasB"])
+                goA=res["init"]["goA"],  # Use original global orient
+                goB=res["init"]["goB"],
+                trA=res["init"]["trA"],  # Use original translation
+                trB=res["init"]["trB"],
+                betasA=torch.tensor(res["init"]["betasA"]),
+                betasB=torch.tensor(res["init"]["betasB"])
             )
             tqdm.write(f"Saved pure VPoser debug mesh to {out_dir}")
 
 
 
-        bev_batch_i = to_batch_tensors(bev, device)
+        init_batch_i = to_batch_tensors(init, device)
         gt_pose_A   = torch.tensor(gt["poseA"],   dtype=torch.float32)
         gt_pose_B   = torch.tensor(gt["poseB"],   dtype=torch.float32)
-        betas_A_t   = torch.tensor(bev["betasA"], dtype=torch.float32)
-        betas_B_t   = torch.tensor(bev["betasB"], dtype=torch.float32)
+        betas_A_t   = torch.tensor(init["betasA"], dtype=torch.float32)
+        betas_B_t   = torch.tensor(init["betasB"], dtype=torch.float32)
 
         bev_metrics = comparator_main.compute_reconstruction_metrics(
             gt_npz_path=cfg.gt_npz_path(pair, category, frame_id),
             camera_npz_path=cfg.camera_npz_path(pair, category),
             cam_id=cam_id,
             image_path=cfg.image_path(pair, category, frame_id, cam_id),
-            poseA_pred=bev_batch_i["poseA"].cpu(),
-            poseB_pred=bev_batch_i["poseB"].cpu(),
-            go_A_pred=bev["goA"], go_B_pred=bev["goB"],
-            tr_A_pred=bev["trA"], tr_B_pred=bev["trB"],
-            betasA=bev["betasA"], betasB=bev["betasB"],
+            poseA_pred=init_batch_i["poseA"].cpu(),
+            poseB_pred=init_batch_i["poseB"].cpu(),
+            go_A_pred=init["goA"], go_B_pred=init["goB"],
+            tr_A_pred=init["trA"], tr_B_pred=init["trB"],
+            betasA=init["betasA"], betasB=init["betasB"],
         )
         refined_metrics = comparator_main.compute_reconstruction_metrics(
             gt_npz_path=cfg.gt_npz_path(pair, category, frame_id),
@@ -208,15 +207,15 @@ def main(debug_target=None):
             poseB_pred=refinedB.cpu(),
             go_A_pred=go_A_ref, go_B_pred=go_B_ref,
             tr_A_pred=tr_A_ref, tr_B_pred=tr_B_ref,
-            betasA=bev["betasA"], betasB=bev["betasB"],
+            betasA=init["betasA"], betasB=init["betasB"],
         )
 
         pcc_bev = compute_pcc(
             bm=bm,
             pose_A_gt=gt_pose_A, go_A_gt=gt["goA"], tr_A_gt=gt["trA"], betas_A=betas_A_t,
             pose_B_gt=gt_pose_B, go_B_gt=gt["goB"], tr_B_gt=gt["trB"], betas_B=betas_B_t,
-            pose_A_pred=bev_batch_i["poseA"].cpu(), go_A_pred=bev["goA"], tr_A_pred=bev["trA"],
-            pose_B_pred=bev_batch_i["poseB"].cpu(), go_B_pred=bev["goB"], tr_B_pred=bev["trB"],
+            pose_A_pred=init_batch_i["poseA"].cpu(), go_A_pred=init["goA"], tr_A_pred=init["trA"],
+            pose_B_pred=init_batch_i["poseB"].cpu(), go_B_pred=init["goB"], tr_B_pred=init["trB"],
             device=device,
         )
         pcc_refined = compute_pcc(
@@ -237,7 +236,7 @@ def main(debug_target=None):
         tqdm.write(f"Saved CSV to: {csv_path}")
 
         tqdm.write(f"\n=== GT comparison  {pair}/{category}/cam{cam_id}/{frame_id}  (prior={l_prior}) ===")
-        tqdm.write(f"{'Metric':<22} {'BEV':>12} {'Refined':>12} {'Gain':>12} {'Status':>10}")
+        tqdm.write(f"{'Metric':<22} {'Init':>12} {'Refined':>12} {'Gain':>12} {'Status':>10}")
         tqdm.write("-" * 76)
         for k in bev_metrics.keys():
             bev_v, ref_v = bev_metrics[k], refined_metrics[k]
@@ -255,18 +254,25 @@ def main(debug_target=None):
             frame_id=frame_id,
             l_prior=l_prior,
             image_path=cfg.image_path(pair, category, frame_id, cam_id),
-            bev_npz_path=cfg.bev_npz_path(pair, category, frame_id, cam_id),
             gt_npz_path=cfg.gt_npz_path(pair, category, frame_id),
             camera_npz_path=cfg.camera_npz_path(pair, category),
             cam_id=cam_id,
+            init_poseA_np=_to_np(init["poseA"]),
+            init_poseB_np=_to_np(init["poseB"]),
+            init_go_A_np=_to_np(init["goA"]),
+            init_go_B_np=_to_np(init["goB"]),
+            init_tr_A_np=_to_np(init["trA"]),
+            init_tr_B_np=_to_np(init["trB"]),
+            init_betasA_np=_to_np(init["betasA"]),
+            init_betasB_np=_to_np(init["betasB"]),
             refinedA_np=_to_np(refinedA),
             refinedB_np=_to_np(refinedB),
             go_A_np=_to_np(go_A_ref),
             go_B_np=_to_np(go_B_ref),
             tr_A_np=_to_np(tr_A_ref),
             tr_B_np=_to_np(tr_B_ref),
-            betasA_np=_to_np(bev["betasA"]),
-            betasB_np=_to_np(bev["betasB"]),
+            betasA_np=_to_np(init["betasA"]),
+            betasB_np=_to_np(init["betasB"]),
         )
         viz_futures[fut] = label
         fut.add_done_callback(lambda f: print(f"\n[VIZ FAILED] {f.exception()}") if f.exception() else None)
@@ -308,6 +314,12 @@ if __name__ == "__main__":
     parser.add_argument("--cat", type=str, help="Debug mode: Specify category (e.g. basketball13)")
     parser.add_argument("--cam", type=int, help="Debug mode: Specify camera ID (e.g. 4)")
     parser.add_argument("--frame", type=str, help="Debug mode: Specify frame ID (e.g. 000071)")
+    parser.add_argument(
+        "--run_name",
+        type=str,
+        default=None,
+        help="Optional experiment folder name under out_vis_dir (e.g. cinn_v2_openpose_replace).",
+    )
 
     args = parser.parse_args()
 
@@ -315,4 +327,4 @@ if __name__ == "__main__":
     if args.pair and args.cat and args.cam is not None and args.frame:
         debug_target = (args.pair, args.cat, args.cam, args.frame)
 
-    main(debug_target=debug_target)
+    main(debug_target=debug_target, run_name=args.run_name)

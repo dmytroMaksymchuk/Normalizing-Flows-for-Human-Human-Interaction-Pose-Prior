@@ -4,7 +4,12 @@ import torch
 import torch.optim as optim
 
 from evaluation.image_to_mesh.body_reconstruciton_comparison import BodyReconstructionComparator
-from evaluation.image_to_mesh.pipeline.utils import _smplx_joints_2d_batch
+from evaluation.image_to_mesh.pipeline.utils import (
+    DEFAULT_BODY25_TO_SMPLX22,
+    _smplx_joints_2d_batch,
+    match_openpose_people_to_ab,
+    openpose_joint_loss,
+)
 from evaluation.image_to_mesh.utils import wrap_axis_angle
 from evaluation.utils import to_batch_tensors
 
@@ -25,6 +30,13 @@ def denoise_batch_simultaneous(
         verbose_every=10,
         num_joints: int = 22,
         fov_deg: float = 60.0,
+        use_openpose_loss: bool = False,
+        openpose_people: list[dict[str, torch.Tensor]] | None = None,
+        openpose_joint_pairs: tuple[tuple[int, int], ...] = DEFAULT_BODY25_TO_SMPLX22,
+        openpose_loss_mode: str = "aux",
+        lambda_openpose: float = 1.0,
+        openpose_conf_threshold: float = 0.2,
+        openpose_use_confidence_weights: bool = True,
         verbose=False,
         debug_mode=False,
         ):
@@ -71,6 +83,26 @@ def denoise_batch_simultaneous(
         joints2d_B_org = _smplx_joints_2d_batch(
             bm, poseB_org, goB_org, trB_org, betas_B, H, W, num_joints, fov_deg)
 
+    target_openpose_A = None
+    target_openpose_B = None
+    use_openpose_this_batch = False
+
+    if use_openpose_loss:
+        if B != 1:
+            print("[WARN] OpenPose loss is currently enabled for B=1 batches only; falling back for this batch.")
+        elif openpose_people:
+            target_openpose_A, target_openpose_B = match_openpose_people_to_ab(
+                joints2d_a=joints2d_A_org[0].detach().cpu(),
+                joints2d_b=joints2d_B_org[0].detach().cpu(),
+                people=openpose_people,
+                joint_pairs=openpose_joint_pairs,
+                conf_threshold=openpose_conf_threshold,
+            )
+            use_openpose_this_batch = (target_openpose_A is not None) or (target_openpose_B is not None)
+
+        if not use_openpose_this_batch:
+            print("[WARN] OpenPose enabled but no valid matched detections found; using original reprojection target.")
+
     opt = optim.Adam([
         {"params": [z_A, z_B], "lr": lr},
         {"params": [go_A, go_B], "lr": lr_go},
@@ -93,6 +125,37 @@ def denoise_batch_simultaneous(
         loss_reproj_A = torch.mean((joints2d_A_hat - joints2d_A_org) ** 2)
         loss_reproj_B = torch.mean((joints2d_B_hat - joints2d_B_org) ** 2)
         loss_data = loss_reproj_A + loss_reproj_B
+
+        loss_openpose_A = None
+        loss_openpose_B = None
+        if use_openpose_this_batch:
+            loss_openpose_A = openpose_joint_loss(
+                pred_joints2d=joints2d_A_hat[0],
+                target_person=target_openpose_A,
+                joint_pairs=openpose_joint_pairs,
+                conf_threshold=openpose_conf_threshold,
+                use_confidence_weights=openpose_use_confidence_weights,
+            )
+            loss_openpose_B = openpose_joint_loss(
+                pred_joints2d=joints2d_B_hat[0],
+                target_person=target_openpose_B,
+                joint_pairs=openpose_joint_pairs,
+                conf_threshold=openpose_conf_threshold,
+                use_confidence_weights=openpose_use_confidence_weights,
+            )
+
+            openpose_terms = []
+            if loss_openpose_A is not None:
+                openpose_terms.append(loss_openpose_A)
+            if loss_openpose_B is not None:
+                openpose_terms.append(loss_openpose_B)
+
+            if openpose_terms:
+                loss_openpose = torch.stack(openpose_terms).mean()
+                if openpose_loss_mode == "replace":
+                    loss_data = loss_openpose
+                else:
+                    loss_data = loss_data + lambda_openpose * loss_openpose
 
         d_rel,     r_rel     = reaction_prior.compute_relative_transform(tr_A, go_A, tr_B, go_B)
         d_rel_sym, r_rel_sym = reaction_prior.compute_relative_transform(tr_B, go_B, tr_A, go_A)
@@ -127,6 +190,8 @@ def denoise_batch_simultaneous(
                   f"L_data={loss_data.item():.4f}  "
                   f"L_reproj_A={loss_reproj_A.item():.4f}  "
                   f"L_reproj_B={loss_reproj_B.item():.4f}  "
+                  f"L_openpose_A={(loss_openpose_A.item() if loss_openpose_A is not None else float('nan')):.4f}  "
+                  f"L_openpose_B={(loss_openpose_B.item() if loss_openpose_B is not None else float('nan')):.4f}  "
                   f"L_prior={loss_prior.item():.4f}")
 
     with torch.no_grad():

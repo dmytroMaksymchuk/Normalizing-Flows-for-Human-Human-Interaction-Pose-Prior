@@ -2,9 +2,9 @@ import torch
 from torch.utils.data import DataLoader
 
 from data_loader.Hi4D_Dataloader import Hi4DMultiSequence
-from human_body_prior.tools.model_loader import load_model
-from human_body_prior.models.vposer_model import VPoser
-from human_body_prior.body_model.body_model import BodyModel
+from external.human_body_prior.tools.model_loader import load_model
+from external.human_body_prior.models.vposer_model import VPoser
+from external.human_body_prior.body_model.body_model import BodyModel
 
 from src.models.pairVAE import PairVAE, vae_loss
 from src.utils.utils import export_pair_obj

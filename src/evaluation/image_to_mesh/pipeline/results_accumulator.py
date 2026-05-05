@@ -5,6 +5,17 @@ class ResultsAccumulator:
     def __init__(self):
         self._data: dict[float, dict[str, dict[str, list[float]]]] = {}
 
+    @staticmethod
+    def _higher_is_better(metric_name: str) -> bool:
+        return metric_name.startswith("pcc_")
+
+    @classmethod
+    def _gain(cls, metric_name: str, bev_mean: float, ref_mean: float) -> float:
+        # Positive gain always means refinement improved.
+        if cls._higher_is_better(metric_name):
+            return ref_mean - bev_mean
+        return bev_mean - ref_mean
+
     def add(self, l_prior, bev_metrics, refined_metrics):
         if l_prior not in self._data:
             self._data[l_prior] = {}
@@ -39,7 +50,7 @@ class ResultsAccumulator:
                 if n_used == 0:
                     print(f"{k:<22}  (no valid data)")
                     continue
-                gain = bev_mean - ref_mean
+                gain = self._gain(k, bev_mean, ref_mean)
                 status = "better" if gain > 0 else "worse" if gain < 0 else "same"
                 print(f"{k:<22} {bev_mean:>12.4f} {ref_mean:>12.4f} "
                       f"{gain:>+12.4f} {n_used:>6} {status:>8}")
@@ -56,7 +67,7 @@ class ResultsAccumulator:
                 n_used = min(n_bev, n_ref)
                 if n_used == 0:
                     continue
-                gain = bev_mean - ref_mean
+                gain = self._gain(k, bev_mean, ref_mean)
                 rows.append(f"{k},{bev_mean:.6f},{ref_mean:.6f},{gain:.6f},{n_used}")
             with open(path, "w") as f:
                 f.write("\n".join(rows) + "\n")

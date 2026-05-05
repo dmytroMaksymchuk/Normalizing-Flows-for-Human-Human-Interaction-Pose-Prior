@@ -2,9 +2,9 @@ import numpy as np
 import torch
 from sklearn.cluster import KMeans
 
-from human_body_prior.body_model.body_model import BodyModel
-from human_body_prior.models.vposer_model import VPoser
-from human_body_prior.tools.model_loader import load_model
+from external.human_body_prior.body_model.body_model import BodyModel
+from external.human_body_prior.models.vposer_model import VPoser
+from external.human_body_prior.tools.model_loader import load_model
 from models.CINN.cinn_prior import ReactionPrior
 from trying.INN.reaction_prior_recreation import build_test_dataloaders
 

@@ -2,7 +2,7 @@ import numpy as np
 from pathlib import Path
 import torch
 from data_loader.Hi4D_Dataloader import Hi4DMultiSequence
-from human_body_prior.body_model.body_model import BodyModel
+from external.human_body_prior.body_model.body_model import BodyModel
 
 
 def detect_swapped_betas(hi4d_root, smplx_npz_path, height_threshold=0.001, height_axis=2):

@@ -3,7 +3,7 @@ import numpy as np
 import torch
 
 from evaluation.utils import load_vposer
-from human_body_prior.models.vposer_model import VPoser
+from .external.human_body_prior.models.vposer_model import VPoser
 from external.human_body_prior.body_model.body_model import BodyModel
 from src.utils.utils import export_single_pair_obj
 

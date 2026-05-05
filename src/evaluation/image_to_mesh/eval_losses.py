@@ -1,6 +1,6 @@
 import numpy as np
 import torch
-from human_body_prior.body_model.body_model import BodyModel
+from external.human_body_prior.body_model.body_model import BodyModel
 
 
 def _get_verts(

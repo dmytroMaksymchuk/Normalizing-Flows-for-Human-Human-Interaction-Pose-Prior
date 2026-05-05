@@ -4,32 +4,8 @@ import sys
 import tempfile
 from pathlib import Path
 from collections import defaultdict
-
-# ── make evaluation.utils importable ─────────────────────────────────────────
-PROJECT_ROOT = Path("E:/TUDelft/Thesis")   # adjust if your project root differs
-sys.path.insert(0, str(PROJECT_ROOT))
-
-from evaluation.utils import build_windowed_test_split
-
-# ──────────────────────────────────────────────────────────────────────────────
-# CONFIGURATION — edit these
-# ──────────────────────────────────────────────────────────────────────────────
-
-# Root directory that contains pair02/, pair03/, … (used by build_windowed_test_split)
-HI4D_ROOT = "E:/TUDelft/Thesis/Hi4D"
-
-# Camera IDs to include.  Set to [] to run on every camera found on disk.
-ONLY_CAMERAS: list[str] = ["4", "40", "64"]
-
-# BEV visualisation items
-SHOW_ITEMS = "mesh,pj2d,j3d,mesh_bird_view,mesh_side_view,center_conf,rotate_mesh"
-
-# ── Windowed test-split parameters (must match training-time settings) ────────
-TEST_RATIO   = 0.1
-VAL_RATIO    = 0.1
-SPLIT_SEED   = 13
-WINDOW_SIZE  = 30
-INCLUDE_PATS = ("smplx*.npz",)
+from src.evaluation.utils import build_windowed_test_split
+from utils.config import load_config
 
 SKIP_COMPLETED: bool = True
 
@@ -41,51 +17,36 @@ def _bev_is_complete(output_dir: Path, expected_frame_count: int) -> bool:
     existing = len(list(output_dir.glob("*.npz")))
     return existing >= expected_frame_count
 
-# ──────────────────────────────────────────────────────────────────────────────
-# Step 1: extract {(pair_name, seq_name) -> set[frame_int]} from test split
-# ──────────────────────────────────────────────────────────────────────────────
-
-def get_test_frame_map(hi4d_root: str) -> dict[tuple[str, str], set[int]]:
+# Step 1: Discover test frames across Hi4D
+def get_test_frame_map(cfg: dict) -> dict[tuple[str, str], set[int]]:
     """Return {(pair_name, seq_name): {frame_number, ...}} for the entire
     windowed test split across all pairs.
 
     Frame numbers are integers (e.g. 42 for "000042.jpg").
-    They are extracted from sample["frame_id"] which returns a string like
-    "pair02/talk02/000042" — no reliance on internal dataset attributes.
+    They are extracted from sample["frame_id"] which returns a string like: 
+        "pair02/talk02/000042"
 
-    Tip: if loading samples proves slow (Hi4DMultiSequence reads large npz
-    files), swap the inner loop for a direct attribute lookup such as
-        frame_num = int(inner_ds.files[idx].stem)
-    or  frame_num = inner_ds.frame_ids[idx]
-    if those attributes exist on your Hi4DMultiSequence class.
     """
     test_ds = build_windowed_test_split(
-        hi4d_root=hi4d_root,
-        test_ratio=TEST_RATIO,
-        val_ratio=VAL_RATIO,
-        split_seed=SPLIT_SEED,
-        window_size=WINDOW_SIZE,
-        include_patterns=INCLUDE_PATS,
+        hi4d_root=cfg.get("hi4d_root"),
+        test_ratio=cfg.get("test_ratio"),
+        val_ratio=cfg.get("val_ratio"),
+        split_seed=cfg.get("split_seed"),
+        window_size=cfg.get("window_size"),
+        include_patterns=cfg.get("include_patterns"),
         exclude_patterns=(),
     )
 
-    # Use defaultdict so we can safely union frames from multiple windows
-    # that belong to the same (pair, sequence).
     frame_map: dict[tuple[str, str], set[int]] = defaultdict(set)
 
-    # ConcatDataset.datasets is a list of Subset objects —
-    # each Subset wraps one Hi4DMultiSequence (= one sequence).
     for subset in test_ds.datasets:
-        inner_ds = subset.dataset   # Hi4DMultiSequence for one sequence
-
-        # ── Identify pair / sequence from the first sampled frame_id ─────────
+        inner_ds = subset.dataset
         first_sample = inner_ds[subset.indices[0]]
         frame_id: str = first_sample.frame_id   # e.g. "pair02/talk02/000042"
         parts = frame_id.split("/")
         s_pair, s_seq = parts[0], parts[1]
         key = (s_pair, s_seq)
 
-        # ── Collect every test frame number from this window's indices ────────
         for idx in subset.indices:
             sample = inner_ds[idx]
             fid: str = sample.frame_id
@@ -93,17 +54,13 @@ def get_test_frame_map(hi4d_root: str) -> dict[tuple[str, str], set[int]]:
 
     return dict(frame_map)
 
-
-# ──────────────────────────────────────────────────────────────────────────────
-# Step 2: stage test frames and run BEV
-# ──────────────────────────────────────────────────────────────────────────────
-
 def run_bev_for_frames(
     hi4d_root: Path,
     pair_name: str,
     seq_name: str,
     camera_id: str,
     frame_numbers: set[int],
+    show_items: str = "bev_out,bev_vis",
 ) -> int:
     """Copy only the test-split frames to a temporary directory, run BEV on
     that directory, write results to BEV_test/, then clean up the temp dir."""
@@ -116,7 +73,7 @@ def run_bev_for_frames(
     output_dir = hi4d_root / pair_name / seq_name / "BEV_test" / camera_id / "bev_out"
     output_dir.mkdir(parents=True, exist_ok=True)
 
-    # Stage only the relevant frames in a temporary directory.
+    # Create a temporary directory and copy only the test frames there (BEV requires a directory of images as input).
     # TemporaryDirectory is cleaned up automatically on exit.
     with tempfile.TemporaryDirectory(prefix="bev_stage_") as tmp_str:
         tmp_dir = Path(tmp_str)
@@ -152,7 +109,7 @@ def run_bev_for_frames(
             "-m", "video",
             "-i", str(tmp_dir),
             "-o", str(output_dir),
-            f"--show_items={SHOW_ITEMS}",
+            f"--show_items={show_items}",
         ]
 
         print(f"\n{'='*60}", flush=True)
@@ -168,7 +125,6 @@ def run_bev_for_frames(
 
         result = subprocess.run(cmd)
 
-    # tmp_dir is deleted here (end of `with` block)
 
     if result.returncode != 0:
         print(
@@ -182,19 +138,14 @@ def run_bev_for_frames(
     return result.returncode
 
 
-# ──────────────────────────────────────────────────────────────────────────────
-# Main
-# ──────────────────────────────────────────────────────────────────────────────
-
 def main() -> None:
-    hi4d_root = Path(HI4D_ROOT)
+    cfg = load_config()
+    hi4d_root = Path(cfg.get("hi4d_root"))
 
     if not hi4d_root.exists():
         print(f"[ERROR] HI4D_ROOT does not exist: {hi4d_root}")
         sys.exit(1)
 
-    # ── Build the test-frame map ──────────────────────────────────────────────
-    print("Building windowed test split …", flush=True)
     frame_map = get_test_frame_map(str(hi4d_root))
 
     if not frame_map:
@@ -216,12 +167,12 @@ def main() -> None:
         for entry in entries:
             print(f"    {entry}")
 
-    if ONLY_CAMERAS:
-        print(f"\nRestricting to cameras: {ONLY_CAMERAS}")
+    if cfg.get("only_cameras"):
+        print(f"\nRestricting to cameras: {cfg['only_cameras']}")
     else:
         print("\nUsing all cameras found on disk.")
 
-    # ── Run BEV per pair × sequence × camera ─────────────────────────────────
+    # Run BEV per pair × sequence × camera 
     failures: list[tuple[str, str, str]] = []
     total = 0
 
@@ -237,7 +188,7 @@ def main() -> None:
         cam_dirs = sorted(d for d in images_root.iterdir() if d.is_dir())
         for cam_dir in cam_dirs:
             camera_id = cam_dir.name
-            if ONLY_CAMERAS and camera_id not in ONLY_CAMERAS:
+            if cfg.get("only_cameras") and camera_id not in cfg["only_cameras"]:
                 continue
 
             output_dir = hi4d_root / pair_name / seq_name / "BEV_test" / camera_id / "bev_out"
@@ -257,7 +208,7 @@ def main() -> None:
             if code != 0:
                 failures.append((pair_name, seq_name, camera_id))
 
-    # ── Summary ───────────────────────────────────────────────────────────────
+    # Summary 
     print(f"\n{'='*60}")
     print(f"Finished: {total - len(failures)}/{total} run(s) succeeded.")
     if failures:

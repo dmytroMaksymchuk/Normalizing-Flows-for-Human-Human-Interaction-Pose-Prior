@@ -1,12 +1,21 @@
 import os
 import random
+import sys
 from dataclasses import dataclass, field
 from itertools import product
+from pathlib import Path
 from typing import Dict, List, Tuple
 
 import torch
 import warnings
 warnings.filterwarnings("ignore", category=RuntimeWarning)
+
+_THIS_FILE = Path(__file__).resolve()
+_SRC_ROOT = _THIS_FILE.parents[2]
+_PROJECT_ROOT = _THIS_FILE.parents[3]
+for _path in (str(_PROJECT_ROOT), str(_SRC_ROOT)):
+    if _path not in sys.path:
+        sys.path.insert(0, _path)
 
 from evaluation.utils import (
     build_windowed_test_split,
@@ -27,8 +36,16 @@ from evaluation.plausability_score.get_plausibility_score import (
 from evaluation.utils import (
     load_vposer, load_my_model, load_dualhuman_model, make_noisy_variant,
 )
+from utils.config import load_config
 
 METHODS = ["my_model", "dualhuman"]
+
+
+def _resolve_relative_path(path_value: str, base_dir: Path) -> str:
+    path = Path(path_value)
+    if path.is_absolute():
+        return str(path)
+    return str((base_dir / path).resolve())
 
 
 # ---------------------------------------------------------------------------
@@ -37,13 +54,11 @@ METHODS = ["my_model", "dualhuman"]
 
 @dataclass
 class EvalConfig:
-    hi4d_root: str = r"D:/Hi4D"
+    hi4d_root: str = r"E:/TUDelft/Thesis/Hi4D"
     vposer_dir: str = r"../../../external/vposer/V02_05"
 
-    my_ckpt_path: str = (
-        r"../../train/output/trained_models/cinn_proxemics/act-norm_perm_merge_ELU_64_6_window-30_cinn_proxemics/"
-        r"best-epoch=042-val/loss_total=10.6908-v1.ckpt"
-    )
+    my_ckpt_path: str = r"C:\TU_Delft\Thesis\dmytro-2025\output\trained_models\cinn_proxemics\aug_online_64_6_window-30_cinn_proxemics\best-epoch=080-val/loss_total=9.4367.ckpt"
+
     dualhuman_ckpt_path: str = (
         r"../../train/output/trained_models/dualhuman/act-norm_perm_merge_ELU_64_6_window-30_dualhuman/"
         r"best-epoch=099-val/loss_total=86.4180.ckpt"
@@ -62,8 +77,22 @@ class EvalConfig:
     trans_noise_sigmas: List[float] = field(default_factory=lambda: [0.00])
     rot_noise_sigmas:   List[float] = field(default_factory=lambda: [0.00])
 
-    include_patterns: Tuple[str, ...] = ("smplx*.npz",)
+    include_patterns: Tuple[str, ...] = ("smplx_npz/*.npz",)
     exclude_patterns: Tuple[str, ...] = ()
+
+    def __post_init__(self) -> None:
+        config = load_config()
+        script_dir = Path(__file__).resolve().parent
+
+        self.hi4d_root = config.get("hi4d_root", self.hi4d_root)
+        self.vposer_dir = config.get("vposer_dir", self.vposer_dir)
+        self.my_ckpt_path = config.get("cinn_ckpt_path", self.my_ckpt_path)
+
+        self.hi4d_root = _resolve_relative_path(self.hi4d_root, script_dir)
+        self.vposer_dir = _resolve_relative_path(self.vposer_dir, script_dir)
+        self.my_ckpt_path = _resolve_relative_path(self.my_ckpt_path, script_dir)
+        self.dualhuman_ckpt_path = _resolve_relative_path(self.dualhuman_ckpt_path, script_dir)
+        self.output_dir = _resolve_relative_path(self.output_dir, script_dir)
 
 
 # ---------------------------------------------------------------------------

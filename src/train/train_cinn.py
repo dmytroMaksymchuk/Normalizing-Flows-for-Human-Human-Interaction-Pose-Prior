@@ -1,13 +1,14 @@
 import os
+from pathlib import Path
 os.environ["WANDB_DEBUG"] = "true"
 os.environ["WANDB_CORE_DEBUG"] = "true"
 os.environ["WANDB__SERVICE_WAIT"] = "300"
 
 
-hidden_dim = 128
-n_layers = 12
+hidden_dim = 64
+n_layers = 6
 window_size = 30
-experiment_name = f"tr_10_go_6_upweighted_{hidden_dim}_{n_layers}_window-{window_size}_cinn_proxemics"
+experiment_name = f"base_prior_cond_{hidden_dim}_{n_layers}_window-{window_size}_cinn_proxemics"
 #experiment_name = f"tr_go_upweighted_{hidden_dim}_{n_layers}_window-{window_size}_cinn_proxemics"
 #experiment_name = "test2"
 
@@ -24,25 +25,45 @@ from pytorch_lightning.loggers import WandbLogger
 
 from external.human_body_prior.tools.model_loader import load_model
 from external.human_body_prior.models.vposer_model import VPoser
-from external.human_body_prior.body_model.body_model import BodyModel
 
-from CINN.datamodule import Hi4DDataModule
-from CINN.cinn_proxemics_module import CINNProxemicsModule
-from callbacks.visualization import VisualizationCallback
+from train.CINN.datamodule import Hi4DDataModule
+from train.CINN.cinn_proxemics_module import CINNProxemicsModule
+from train.callbacks.visualization import VisualizationCallback
 
 
-VPOSER_DIR  = r"../../external/vposer/V02_05"
-# SMPLX_NPZ   = r"../../external/smplx_repo/models/smplx/SMPLX_NEUTRAL.npz"
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
+
+VPOSER_DIR  = str(PROJECT_ROOT / "external" / "vposer" / "V02_05")
+SMPLX_NPZ   = str(PROJECT_ROOT / "external" / "smplx_repo" / "models" / "smplx" / "SMPLX_NEUTRAL.npz")
 HI4D_ROOT   = r"E://TUDelft/Thesis/Hi4D"
 # HI4D_ROOT   = r"F://Hi4D"
-OUT_VIS_DIR = r"./output/debug_CINN_proxemics"
-CKPT_DIR    = f"./output/trained_models/cinn_proxemics/{experiment_name}"
+OUT_VIS_DIR = str(PROJECT_ROOT / "output" / "debug_CINN_proxemics")
+CKPT_DIR    = str(PROJECT_ROOT / "output" / "trained_models" / "cinn_proxemics" / experiment_name)
 os.makedirs(CKPT_DIR, exist_ok=True)
 
 SEED = 13
 
 
 EXCLUDE = ()
+ONLINE_AUG_ENABLED = False
+ONLINE_AUG_CONFIG = {
+    "sigma_z": 0.15,
+    "sigma_trans": 0.03,
+    "sigma_rot": 0.04,
+    "apply_prob": 0.60,
+    "contact_opt_prob": 0.50,
+    "contact_opt_every_n_steps": 2,
+    "contact_opt_steps": 10,
+    "contact_opt_lr": 5e-3,
+    "contact_threshold": 0.02,
+    "contact_margin": 0.005,
+    "max_pen_depth_weight": 80.0,
+    "max_contact_weight": 20.0,
+    "reg_rigid_weight": 0.1,
+    "reg_latent_weight": 1.0,
+    "early_stop_tol": 1e-4,
+    "early_stop_patience": 3,
+}
 torch.set_float32_matmul_precision("medium")
 
 
@@ -81,6 +102,9 @@ def main():
         latentD=int(vp.latentD),
         hidden_dim=hidden_dim,
         n_layers=n_layers,
+        online_aug_enabled=ONLINE_AUG_ENABLED,
+        smplx_npz_path=SMPLX_NPZ,
+        online_aug_config=ONLINE_AUG_CONFIG,
     )
     module.model.set_translation_stats(trans_mean, trans_std)
 

@@ -5,7 +5,7 @@ import torch
 from torch.utils.data import Dataset
 
 from data_loader.Hi4D_Dataloader import Hi4DMultiSequence
-from human_body_prior.body_model.body_model import BodyModel
+from external.human_body_prior.body_model.body_model import BodyModel
 
 # ---- your helpers (assumed imported) ----
 # export_single_pair_obj(...)

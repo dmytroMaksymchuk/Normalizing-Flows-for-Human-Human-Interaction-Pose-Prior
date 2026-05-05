@@ -1,6 +1,16 @@
 import os
+import sys
+from pathlib import Path
 import torch
 from torch.utils.data import random_split
+
+# Make both project root and src importable when launched directly via debugger.
+_THIS_FILE = Path(__file__).resolve()
+_SRC_ROOT = _THIS_FILE.parents[3]
+_PROJECT_ROOT = _THIS_FILE.parents[4]
+for _p in (str(_PROJECT_ROOT), str(_SRC_ROOT)):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
 
 from data_loader.Hi4D_Dataloader import Hi4DMultiSequence
 from external.human_body_prior.tools.model_loader import load_model
@@ -21,10 +31,6 @@ def build_test_dataset(
 
     exclude_patterns=(),
 ):
-    """
-    FIX: removed DataLoader from here — we only need individual item access
-    for visualization, not batched iteration. Seed must match training split.
-    """
     ds = Hi4DMultiSequence(
         hi4d_root=hi4d_root,
         include_patterns=include_patterns,
@@ -42,8 +48,6 @@ def build_test_dataset(
 
 def rotation_matrix_to_axis_angle(R: torch.Tensor) -> torch.Tensor:
     """
-    FIX: extracted into a proper function, handles the near-zero angle edge
-    case correctly, and works on batched [B, 3, 3] or single [3, 3] input.
     Returns axis-angle [B, 3] or [3].
     """
     squeeze = R.dim() == 2
@@ -96,53 +100,70 @@ def relative_to_world(
 def main():
     device = "cuda" if torch.cuda.is_available() else "cpu"
 
-    vposer_dir  = r"../../../../external/vposer/V02_05"
-    smplx_npz   = r"../../../../external/smplx_repo/models/smplx/SMPLX_NEUTRAL.npz"
+    project_root = _PROJECT_ROOT
+    vposer_dir = project_root / "external" / "vposer" / "V02_05"
+    smplx_npz = project_root / "external" / "smplx_repo" / "models" / "smplx" / "SMPLX_NEUTRAL.npz"
     hi4d_root   = r"E:\TuDelft\Thesis\Hi4D"
+    
+    
+    
     # ckpt_path: str = (
     #     r"C:\TU_Delft\Thesis\dmytro-2025\src\train\output\trained_models\cinn_proxemics"
     #     r"\tr_go_upweighted_64_6_window-30_cinn_proxemics"
     #     r"\best-epoch=099-val/loss_total=-52.7389.ckpt"
     # )
-    ckpt_path: str = (
-        r"../../../train/output/trained_models/cinn_proxemics/act-norm_perm_merge_ELU_64_6_window-30_cinn_proxemics/"
-        r"best-epoch=067-val/loss_total=9.2877.ckpt"
-    )
+    # ckpt_path: str = (
+    #     r"C:\TU_Delft\Thesis\dmytro-2025\src\train\output\trained_models\cinn_proxemics\act-norm_perm_merge_ELU_64_6_window-30_cinn_proxemics/"
+    #     r"best-epoch=067-val/loss_total=9.2877.ckpt"
+    # )
     #ckpt_path: str = "C:\TU_Delft\Thesis\dmytro-2025\src/train\output/trained_models\cinn_proxemics/tr_go_upweighted_128_12_window-30_cinn_proxemics/best-epoch=041-val/loss_total=-54.7102.ckpt"
     # ckpt_path: str = r"C:\TU_Delft\Thesis\dmytro-2025\src\train\output\trained_models\cinn_proxemics\tr_10_go_6_upweighted_128_12_window-30_cinn_proxemics\best-epoch=047-val/loss_total=-50.2934.ckpt"
 
+    # Conditional base 
+    ckpt_path: str = r"C:\TU_Delft\Thesis\dmytro-2025\output\trained_models\cinn_proxemics\base_prior_cond_64_6_window-30_cinn_proxemics\best-epoch=079-val/loss_total=5.1362.ckpt"
 
-    out_vis_dir = r"../../output/cinn_proxemic_samples"
+    # Trained with Augmentation
+    #ckpt_path: str = r"C:\TU_Delft\Thesis\dmytro-2025\output\trained_models\cinn_proxemics\aug_online_64_6_window-30_cinn_proxemics\best-epoch=080-val/loss_total=9.4367.ckpt"
+    
+    run_name = "cond_base_64_6_window-30_cinn_proxemics_samples"
+    use_cond_encoder = True
+    use_cond_base = True
+    temperature = 0.2
+    
+    out_vis_dir = project_root / "output" / "cinn_proxemic_samples" / run_name / str(temperature)
     os.makedirs(out_vis_dir, exist_ok=True)
 
     vp, _ = load_model(
-        vposer_dir,
+        str(vposer_dir),
         model_code=VPoser,
         remove_words_in_model_weights="vp_model.",
         disable_grad=True,
     )
     vp = vp.to(device).eval()
 
-    bm = BodyModel(bm_fname=smplx_npz, num_betas=16, num_expressions=None).to("cpu")
+    bm = BodyModel(bm_fname=str(smplx_npz), num_betas=16, num_expressions=None).to("cpu")
 
     full_ds, test_ds = build_test_dataset(hi4d_root=hi4d_root, seed=13)
 
     n_random_samples = 30
-    temperature = 1.0
+    
 
     pl_module = CINNProxemicsModule.load_from_checkpoint(
         ckpt_path,
         map_location=device,
+        strict=False,
         vposer=vp,
         latentD=int(vp.latentD),
         n_layers=6,
         hidden_dim=64,
+        use_cond_encoder=use_cond_encoder,
+        use_cond_base=use_cond_base,
     )
     reaction_model = pl_module.model.to(device).eval()
     print("Loaded model from:", ckpt_path)
 
     frames_to_use = [
-        "pair00/hug00/smplx_npz/000103.npz",
+        "pair37/handshake37/smplx_npz/000051.npz",
     ]
 
     for frame_path in frames_to_use:
@@ -176,24 +197,13 @@ def main():
             z_base, log_det_fwd = reaction_model.flow.forward(target, c=z_A)
             x_recon, log_det_inv = reaction_model.flow.inverse(z_base, c=z_A)
             _, d_rel_recon, _ = reaction_model._unpack(x_recon)
-
-            print(f"  d_rel reconstructed   : {d_rel_recon.cpu()}")
-            print(f"  d_rel recon error (L2): {(d_rel_recon - d_rel_gt).norm().item():.6f}")
+            
+            # Find probability of z_base under normal distribution conditioned on z_A
+            z_prob = reaction_model.flow._log_prob_cond_base(z_base, reaction_model.flow._cond_features(z_A))
+            
+            print(f"  log p(z_base|z_A)     : {z_prob.item():.4f}")
             print(f"  log_det forward       : {log_det_fwd.item():.4f}")
-
-            # Check translation latents vs N(0,1) 
-            latentD = reaction_model.latentD
-            z_trans = z_base[:, latentD:latentD + 3]
-            z_rot   = z_base[:, latentD + 3:]
-            z_pose  = z_base[:, :latentD]
-            print(f"  z_base trans (should be ~N(0,1)): {z_trans.cpu()}")
-            print(f"  z_base pose  mean={z_pose.mean().item():.3f} std={z_pose.std().item():.3f}")
-
-            # Normalised d_rel to confirm stats are applied 
-            d_norm = (d_rel_gt - reaction_model.trans_mean) / (reaction_model.trans_std + 1e-8)
-            print(f"  d_rel normalised      : {d_norm.cpu()}")
-            print(f"  trans_mean            : {reaction_model.trans_mean.cpu()}")
-            print(f"  trans_std             : {reaction_model.trans_std.cpu()}")
+            print(f" Total log prob (z_base) : {z_prob.item() + log_det_fwd.item():.4f}")
 
         # Ground truth
         export_single_pair_obj(
@@ -228,7 +238,8 @@ def main():
                     trans_A=trA_b,
                     rot_A=rot_A_mat,
                     n_samples=n_random_samples,
-                    temperature=temperature
+                    temperature=temperature,
+                    custom_mu=z_base,                    
                 )
 
         poseB_random  = poseB_random.cpu()

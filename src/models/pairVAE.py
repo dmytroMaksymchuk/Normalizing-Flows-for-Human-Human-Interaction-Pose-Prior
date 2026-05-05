@@ -3,9 +3,9 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
-from human_body_prior.tools.model_loader import load_model
-from human_body_prior.models.vposer_model import VPoser
-from human_body_prior.body_model.body_model import BodyModel
+from external.human_body_prior.tools.model_loader import load_model
+from external.human_body_prior.models.vposer_model import VPoser
+from external.human_body_prior.body_model.body_model import BodyModel
 class PairVAE(nn.Module):
     def __init__(self, vposer, joint_latent_dim=32, use_means=False):
         super().__init__()
