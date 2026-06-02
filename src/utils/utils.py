@@ -1,6 +1,8 @@
 from pathlib import Path
 
 import torch
+import csv
+from datetime import datetime
 
 
 @torch.no_grad()
@@ -36,6 +38,50 @@ def export_pair_obj(bm, poseA, poseB, goA, goB, trA, trB, betasA, betasB, out, o
 
     write_obj_combined(out_dir / f"{tag}_gt_pair.obj",  Agt_v, faces, Bgt_v, faces)
     write_obj_combined(out_dir / f"{tag}_rec_pair.obj", Arc_v, faces, Brc_v, faces)
+
+
+def _log_diagnostics_csv(out_dir: Path, row: dict):
+    out_dir = Path(out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    csv_path = out_dir / "diagnostics.csv"
+    header = [
+        "timestamp",
+        "tag",
+        "trA_x",
+        "trA_y",
+        "trA_z",
+        "trB_x",
+        "trB_y",
+        "trB_z",
+        "minA_z",
+        "meanA_z",
+        "minB_z",
+        "meanB_z",
+        "n_vertsA",
+        "n_vertsB",
+    ]
+
+    write_header = not csv_path.exists()
+    with csv_path.open("a", newline="") as cf:
+        writer = csv.writer(cf)
+        if write_header:
+            writer.writerow(header)
+        writer.writerow([
+            datetime.utcnow().isoformat(),
+            row.get("tag", ""),
+            row.get("trA_x", ""),
+            row.get("trA_y", ""),
+            row.get("trA_z", ""),
+            row.get("trB_x", ""),
+            row.get("trB_y", ""),
+            row.get("trB_z", ""),
+            row.get("minA_z", ""),
+            row.get("meanA_z", ""),
+            row.get("minB_z", ""),
+            row.get("meanB_z", ""),
+            row.get("n_vertsA", ""),
+            row.get("n_vertsB", ""),
+        ])
 
 @torch.no_grad()
 def export_single_pair_obj(
@@ -76,6 +122,35 @@ def export_single_pair_obj(
 
     # One OBJ with both people
     write_obj_combined(out_dir / f"{tag}_pair.obj", Arc_v, faces, Brc_v, faces)
+
+    # Diagnostics: log translations and simple vertex vertical statistics for quick debugging
+    try:
+        trA_np = trA.cpu().numpy().reshape(-1) if hasattr(trA, "cpu") else trA.reshape(-1)
+        trB_np = trB.cpu().numpy().reshape(-1) if hasattr(trB, "cpu") else trB.reshape(-1)
+
+        minA_z = float(Arc_v[:, 2].min()) if Arc_v.size else None
+        meanA_z = float(Arc_v[:, 2].mean()) if Arc_v.size else None
+        minB_z = float(Brc_v[:, 2].min()) if Brc_v.size else None
+        meanB_z = float(Brc_v[:, 2].mean()) if Brc_v.size else None
+
+        row = {
+            "tag": tag,
+            "trA_x": trA_np[0] if trA_np.size >= 1 else "",
+            "trA_y": trA_np[1] if trA_np.size >= 2 else "",
+            "trA_z": trA_np[2] if trA_np.size >= 3 else "",
+            "trB_x": trB_np[0] if trB_np.size >= 1 else "",
+            "trB_y": trB_np[1] if trB_np.size >= 2 else "",
+            "trB_z": trB_np[2] if trB_np.size >= 3 else "",
+            "minA_z": minA_z,
+            "meanA_z": meanA_z,
+            "minB_z": minB_z,
+            "meanB_z": meanB_z,
+            "n_vertsA": int(Arc_v.shape[0]) if hasattr(Arc_v, "shape") else "",
+            "n_vertsB": int(Brc_v.shape[0]) if hasattr(Brc_v, "shape") else "",
+        }
+        _log_diagnostics_csv(out_dir, row)
+    except Exception:
+        pass
 
 def write_obj_combined(path, verts_a, faces_a, verts_b, faces_b):
     """
