@@ -8,50 +8,67 @@ def cinn_plausability_one_frame(model, poseA, poseB, trA, goA, trB, goB):
     z_A = model.encode_pose(poseA)
     z_B = model.encode_pose(poseB)
 
-    d_rel, r_rel_6d = model.compute_relative_transform(
-        trans_A=trA,
-        rot_A=goA,
-        trans_B=trB,
-        rot_B=goB,
-    )
+    if getattr(model, "target_mode", None) == "pose_only":
+        target = model._pack(z_B)
+        z_base, log_prob = model.flow.forward(target, c=z_A)
+    else:
+        d_rel, r_rel_6d = model.compute_relative_transform(
+            trans_A=trA,
+            rot_A=goA,
+            trans_B=trB,
+            rot_B=goB,
+        )
 
-    target = model._pack(z_B, d_rel, r_rel_6d)
-    z_base, log_det = model.flow.forward(target, c=z_A)
+        target = model._pack(z_B, d_rel, r_rel_6d)
+        z_base, log_prob = model.flow.forward(target, c=z_A)
 
-    dim = z_base.shape[1]
-    log_pz = -0.5 * torch.sum(z_base ** 2, dim=1) - 0.5 * dim * math.log(2 * math.pi)
-    log_prob = log_pz + log_det
+    # dim = z_base.shape[1]
+    # log_pz = -0.5 * torch.sum(z_base ** 2, dim=1) - 0.5 * dim * math.log(2 * math.pi)
+    # log_prob = log_pz + log_det
 
     print(f"CINN Log probability for the frame: {log_prob.item():.4f}")
 
     return log_prob.item()
-    # print("---- raw inputs ----")
-    # print("goA:", goA[0].detach().cpu())
-    # print("goB:", goB[0].detach().cpu())
-    # print("trA:", trA[0].detach().cpu())
-    # print("trB:", trB[0].detach().cpu())
-    #
-    # print("\n---- encoded ----")
-    # print("z_A shape:", tuple(z_A.shape))
-    # print("z_B shape:", tuple(z_B.shape))
-    # print("||z_A||:", torch.norm(z_A, dim=1).item())
-    # print("||z_B||:", torch.norm(z_B, dim=1).item())
-    #
-    # print("\n---- relative transform ----")
-    # print("d_rel:", d_rel[0].detach().cpu())
-    # print("||d_rel||:", torch.norm(d_rel, dim=1).item())
-    # print("r_rel_6d:", r_rel_6d[0].detach().cpu())
-    # print("||r_rel_6d||:", torch.norm(r_rel_6d, dim=1).item())
-    #
-    # print("\n---- flow ----")
-    # print("target shape:", tuple(target.shape))
-    # print("z_base shape:", tuple(z_base.shape))
-    # print("||z_base||^2:", torch.sum(z_base ** 2, dim=1).item())
-    # print("log_pz:", log_pz.item())
-    # print("log_det:", log_det.item())
-    # print("log_prob (manual):", log_prob.item())
-    # print("log_prob (flow.log_prob):", log_prob_direct.item())
-    # print("abs diff:", (log_prob - log_prob_direct).abs().item())
+
+
+@torch.no_grad()
+def cinn_plausability_diagnostics_one_frame(model, poseA, poseB, trA, goA, trB, goB):
+    """
+    Return the flow latent and conditional base statistics for a single pair.
+
+    Useful for comparing how far z_base is from the base-head prediction.
+    """
+    z_A = model.encode_pose(poseA)
+    z_B = model.encode_pose(poseB)
+
+    if getattr(model, "target_mode", None) == "pose_only":
+        target = model._pack(z_B)
+        z_base, log_prob = model.flow.forward(target, c=z_A)
+    else:
+        d_rel, r_rel_6d = model.compute_relative_transform(
+            trans_A=trA,
+            rot_A=goA,
+            trans_B=trB,
+            rot_B=goB,
+        )
+
+        target = model._pack(z_B, d_rel, r_rel_6d)
+        z_base, log_prob = model.flow.forward(target, c=z_A)
+    h = model.flow._cond_features(z_A)
+    base_mu, base_log_sigma = model.flow._base_stats(h)
+    base_sigma = torch.exp(base_log_sigma)
+    delta = z_base - base_mu
+    delta_std = delta / (base_sigma + 1e-8)
+
+    return {
+        "log_prob": log_prob,
+        "z_base": z_base,
+        "base_mu": base_mu,
+        "base_log_sigma": base_log_sigma,
+        "base_sigma": base_sigma,
+        "delta": delta,
+        "delta_std": delta_std,
+    }
 
 @torch.no_grad()
 def dualhuman_plausability_one_frame(model, poseA, poseB):
