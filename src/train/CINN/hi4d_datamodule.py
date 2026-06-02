@@ -1,9 +1,10 @@
 import os
 import glob
 import random
+from pathlib import Path
 import torch
 import pytorch_lightning as pl
-from torch.utils.data import DataLoader, ConcatDataset, Subset
+from torch.utils.data import DataLoader, ConcatDataset, Subset, Dataset
 from data_loader.Hi4D_Dataloader import Hi4DMultiSequence, SMPLX_Interaction
 
 
@@ -33,7 +34,7 @@ class Hi4DDataModule(pl.LightningDataModule):
       4. Shuffle the window list with a fixed seed.
       5. Split the WINDOW list into train / val / test by ratio.
 
-    This avoids pure random-frame leakage while still giving a large enough
+    This reduces random-frame leakage while still giving a large enough
     pool of test windows even when the total sequence count is small (~100).
 
     Hi4D directory structure:
@@ -54,7 +55,12 @@ class Hi4DDataModule(pl.LightningDataModule):
         test_ratio: float = 0.1,
         seed: int = 42,
         window_size: int = 30,          # frames per window (30 = 1 s at 30 fps)
-        include_patterns: tuple = ("smplx*.npz",),
+        include_patterns: tuple = (
+            "smplx_npz/*.npz",
+            "augA/*.npz",
+            "augB/*.npz",
+        ),
+        include_augmented_after_split: bool = False,
         exclude_patterns: tuple = (),
     ):
         super().__init__()
@@ -93,9 +99,10 @@ class Hi4DDataModule(pl.LightningDataModule):
         all_windows = []
 
         for seq_dir in seq_dirs:
+            # Build windows from ORIGINAL frames only (smplx_npz/*.npz)
             ds = Hi4DMultiSequence(
                 hi4d_root=seq_dir,
-                include_patterns=self.hparams.include_patterns,
+                include_patterns=("smplx_npz/*.npz",),
                 exclude_patterns=self.hparams.exclude_patterns,
             )
             if len(ds) < self.hparams.window_size:
@@ -126,7 +133,7 @@ class Hi4DDataModule(pl.LightningDataModule):
             f"total_windows={n} | train={n_train}, val={n_val}, test={n_test}"
         )
         print(
-            f"  → approx frames: train={n_train * self.hparams.window_size}, "
+            f"  approx frames: train={n_train * self.hparams.window_size}, "
             f"val={n_val * self.hparams.window_size}, "
             f"test={n_test * self.hparams.window_size}"
         )
@@ -136,17 +143,61 @@ class Hi4DDataModule(pl.LightningDataModule):
         self.val_ds   = ConcatDataset(val_windows)
         self.test_ds  = ConcatDataset(test_windows)
 
-    # Translation stats (train split only)
-    def compute_translation_stats(self, device="cpu"):
+        # Optionally attach augmented frames to the training set while preserving windows
+        if getattr(self.hparams, "include_augmented_after_split", False):
+            # Collect augmented file paths corresponding to original train frames
+            aug_paths: list[str] = []
+            for w in train_windows:
+                # w is a Subset(seq_ds, indices)
+                seq_ds = w.dataset
+                indices = getattr(w, "indices", None)
+                if indices is None:
+                    # PyTorch Subset stores indices as .indices
+                    indices = w.indices
+                for idx in indices:
+                    try:
+                        orig_path = seq_ds.files[idx]
+                    except Exception:
+                        continue
+                    seq_dir = Path(orig_path).parent.parent
+                    stem = Path(orig_path).stem
+                    for aug_folder in ("augA", "augB"):
+                        aug_dir = seq_dir / aug_folder
+                        if not aug_dir.exists():
+                            continue
+                        for p in glob.glob(str(aug_dir / f"{stem}_aug*.npz")):
+                            aug_paths.append(p)
+
+            if aug_paths:
+                class NPZFileDataset(Dataset):
+                    def __init__(self, paths: list[str]):
+                        self.paths = paths
+
+                    def __len__(self):
+                        return len(self.paths)
+
+                    def __getitem__(self, idx):
+                        return Hi4DMultiSequence.load_sample(self.paths[idx])
+
+                aug_ds = NPZFileDataset(aug_paths)
+                # Append augmented samples to the training ConcatDataset
+                self.train_ds = ConcatDataset([self.train_ds, aug_ds])
+
+    # Translation + rotation stats (train split only)
+    def compute_proxemics_stats(self, device="cpu"):
         """
-        Compute per-axis mean and std of d_rel (relative root translation
-        in person-A's local frame) over the TRAINING set only.
+        Compute per-axis mean/std for:
+          - d_rel (relative root translation in A's local frame) [3]
+          - r_rel_6d (relative root rotation in 6D representation) [6]
+        over the TRAINING set only.
         Call after setup() and before fit().
-        Returns: mean (3,), std (3,) on the requested device.
+        Returns: trans_mean (3,), trans_std (3,), rot6d_mean (6,), rot6d_std (6,)
+        on the requested device.
         """
-        from models.CINN.cinn_proxemic_prior import axis_angle_to_matrix
+        from models.CINN.cinn_proxemic_prior import axis_angle_to_matrix, rotation_matrix_to_6d
 
         all_drel = []
+        all_rrel6d = []
         loader = DataLoader(
             self.train_ds,
             batch_size=256,
@@ -159,17 +210,36 @@ class Hi4DDataModule(pl.LightningDataModule):
                 trA  = batch.trA.reshape(-1, 3)
                 trB  = batch.trB.reshape(-1, 3)
                 goA  = batch.goA.reshape(-1, 3)
+                goB  = batch.goB.reshape(-1, 3)
                 rotA = axis_angle_to_matrix(goA)                # (B, 3, 3)
+                rotB = axis_angle_to_matrix(goB)                # (B, 3, 3)
                 d_rel = torch.bmm(
                     rotA.transpose(1, 2), (trB - trA).unsqueeze(-1)
                 ).squeeze(-1)                                    # (B, 3)
+                R_rel = torch.bmm(rotA.transpose(1, 2), rotB)   # (B, 3, 3)
+                r_rel_6d = rotation_matrix_to_6d(R_rel)         # (B, 6)
                 all_drel.append(d_rel)
+                all_rrel6d.append(r_rel_6d)
 
         all_drel = torch.cat(all_drel, dim=0)                   # (N_train, 3)
-        mean = all_drel.mean(dim=0).to(device)
-        std  = all_drel.std(dim=0).to(device)
-        print(f"[Hi4DDataModule] Translation stats | mean={mean} | std={std}")
-        return mean, std
+        all_rrel6d = torch.cat(all_rrel6d, dim=0)               # (N_train, 6)
+
+        trans_mean = all_drel.mean(dim=0).to(device)
+        trans_std  = all_drel.std(dim=0).to(device)
+        rot6d_mean = all_rrel6d.mean(dim=0).to(device)
+        rot6d_std  = all_rrel6d.std(dim=0).to(device)
+
+        print(
+            f"[Hi4DDataModule] Proxemics stats | "
+            f"trans_mean={trans_mean} | trans_std={trans_std} | "
+            f"rot6d_mean={rot6d_mean} | rot6d_std={rot6d_std}"
+        )
+        return trans_mean, trans_std, rot6d_mean, rot6d_std
+
+    def compute_translation_stats(self, device="cpu"):
+        """Backward-compatible wrapper returning only translation stats."""
+        trans_mean, trans_std, _, _ = self.compute_proxemics_stats(device=device)
+        return trans_mean, trans_std
 
     # DataLoaders
     def _loader(self, ds, shuffle: bool) -> DataLoader:
