@@ -5,19 +5,21 @@ import subprocess
 import time
 from tqdm import tqdm  # pip install tqdm
 
-HI4D_ROOT = r"D:\Hi4D"
-REPO_ROOT = r"C:\TuDelft\Thesis\dmytro-2025\smplx_repo"
-PYTHON_EXE = r"C:\TuDelft\Thesis\dmytro-2025\.venv_py10\Scripts\python.exe"
+HI4D_ROOT = r"E:\TUDelft\Thesis\Hi4D"
+REPO_ROOT = r"C:\TU_Delft\Thesis\dmytro-2025\external\smplx_repo"
+PYTHON_EXE = r"C:\TU_Delft\Thesis\dmytro-2025\.venv_py10\Scripts\python.exe"
 TEMPLATE_CFG = os.path.join(REPO_ROOT, "config_files", "smpl2smplx_template.yaml")
 TMP_CFG_DIR = os.path.join(REPO_ROOT, "config_files", "tmp_hi4d")
 
-MAX_PROCESSES = 3
+MAX_PROCESSES = 10
+
+SKIP_CONVERTED = False
 
 
 def find_action_folders(root):
     all_paths = []
 
-    for i in range(12, 14):   # 01 to 19
+    for i in range(0, 1):   # 01 to 19
         pair_name = f"pair{i:02d}"   # zero-padded (01, 02, ..., 19)
         pattern = os.path.join(root, pair_name, "*", "smpl_obj")
         all_paths.extend(glob.glob(pattern))
@@ -48,15 +50,15 @@ def main():
     jobs = []
     for idx, smpl_obj in enumerate(action_folders):
         action_root = os.path.dirname(smpl_obj)
-        out_folder = os.path.join(action_root, "smplx")
+        out_folder = os.path.join(action_root, "smplx_new")
         os.makedirs(out_folder, exist_ok=True)
 
         in_files = [f for f in os.listdir(smpl_obj) if f.endswith(".obj")]
         out_files = [f for f in os.listdir(out_folder) if f.endswith(".pkl")]
 
         # treat folder as done only if all frames converted
-        # if len(out_files) >= len(in_files) and len(in_files) > 0:
-        #     continue
+        if SKIP_CONVERTED and len(out_files) >= len(in_files) and len(in_files) > 0:
+            continue
 
         cfg_path = write_tmp_cfg(smpl_obj, out_folder, idx)
         jobs.append((smpl_obj, cfg_path))

@@ -1,35 +1,32 @@
-import pickle as pkl
+import pickle
+import numpy as np
 import torch
-from smplx import SMPLX
 
-pkl_path = r"C:\TuDelft\Thesis\dmytro-2025\smplx_repo\output\frame000010_person1.pkl"
-with open(pkl_path, "rb") as f:
-    res = pkl.load(f)
+PKL_PATH = r"E:\TUDelft\Thesis\Hi4D\pair00\dance00\smplx_new\000010_person0_smplx.pkl"
 
-print(res.keys())
-print("betas:", res["betas"].shape)
-print("body_pose:", res["body_pose"].shape)
-print("global_orient:", res["global_orient"].shape)
-print("vertices:", res["vertices"].shape)
-print("faces:", res["faces"].shape)
+JOINT_NAMES = [
+    "pelvis", "left_hip", "right_hip", "spine1", "left_knee", "right_knee",
+    "spine2", "left_ankle", "right_ankle", "spine3", "left_foot", "right_foot",
+    "neck", "left_collar", "right_collar", "head", "left_shoulder", "right_shoulder",
+    "left_elbow", "right_elbow", "left_wrist", "right_wrist",
+]
 
-device = torch.device('cpu')
+def to_numpy(x):
+    if isinstance(x, torch.Tensor):
+        return x.detach().cpu().numpy()
+    return np.asarray(x)
 
-model_path = r"C:\TuDelft\Thesis\dmytro-2025\smplx_models\smplx\SMPLX_NEUTRAL.npz"
-smplx = SMPLX(model_path=model_path, gender='neutral', batch_size=res["betas"].shape[0]).to(device)
+with open(PKL_PATH, "rb") as f:
+    d = pickle.load(f, encoding="latin1")
 
-# res[...] are already tensors (from transfer_model), just move them
-betas = res["betas"].to(device)
-body_pose = res["body_pose"].to(device)
-global_orient = res["global_orient"].to(device)
-transl = res["transl"].to(device)
+pose_rotvecs = to_numpy(d["pose_rotvecs"]).flatten().reshape(-1, 3)  # (55, 3)
 
-out = smplx(
-    betas=betas,
-    body_pose=body_pose,
-    global_orient=global_orient,
-    transl=transl,
-    pose2rot=True,      # axis-angle → rotations
-    get_skin=True,
-)
-print("recomputed verts:", out.vertices.shape)
+print(f"{'Joint':>4}  {'Name':<18}  {'X (axis-angle)':>14}  {'Y':>10}  {'Z':>10}")
+print("-" * 64)
+for i in range(min(22, len(pose_rotvecs))):
+    x, y, z = pose_rotvecs[i]
+    x = np.degrees(x)
+    y = np.degrees(y)
+    z = np.degrees(z)
+    name = JOINT_NAMES[i] if i < len(JOINT_NAMES) else f"joint_{i}"
+    print(f"  {i:>2}  {name:<18}  {x:>14.4f}  {y:>10.4f}  {z:>10.4f}")
