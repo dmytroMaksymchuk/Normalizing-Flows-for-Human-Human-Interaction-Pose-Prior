@@ -21,16 +21,13 @@ from external.human_body_prior.models.vposer_model import VPoser
 from external.human_body_prior.body_model.body_model import BodyModel
 
 from data_loader.Hi4D_Dataloader import Hi4DMultiSequence, SMPLX_Interaction
-from train.CINN.datamodule import smplx_interaction_collate_batch
+from train.CINN.hi4d_datamodule import smplx_interaction_collate_batch
 
 from data_augmentation.utils import axis_angle_to_matrix, matrix_to_axis_angle, write_combined_obj
 
-try:
-    from pytorch3d.ops import knn_points
-    _HAS_P3D = True
-except Exception:
-    knn_points = None
-    _HAS_P3D = False
+
+knn_points = None
+_HAS_P3D = False
 
 
 class DataAugmentor:
