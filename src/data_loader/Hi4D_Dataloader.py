@@ -5,6 +5,8 @@ import numpy as np
 import torch
 from torch.utils.data import Dataset
 
+from evaluation.image_to_mesh.lib.body_model import wrap_axis_angle
+
 
 @dataclass
 class SMPLX_Interaction:
@@ -38,6 +40,13 @@ class Hi4DMultiSequence(Dataset):
         files = []
         for pat in include_patterns:
             files.extend(self.hi4d_root.glob(pat))
+        
+        # print first 5 found files for debugging
+        if len(files) > 0:
+            print(f"[dataset] Length: {len(files)}")
+            print(f"[dataset] First 5 found files:")
+            for f in files[:5]:
+                print(f"  {f}")
 
         if exclude_patterns:
             excl = tuple(exclude_patterns)
@@ -81,6 +90,12 @@ class Hi4DMultiSequence(Dataset):
         goB = torch.from_numpy(global_orient[1].reshape(1, 3))
         trB = torch.from_numpy(transl[1])
         betasB = torch.from_numpy(betas[1])
+
+        # Canonicalize axis-angle to avoid wrap-induced bias between datasets.
+        poseA = wrap_axis_angle(poseA)
+        poseB = wrap_axis_angle(poseB)
+        goA = wrap_axis_angle(goA)
+        goB = wrap_axis_angle(goB)
 
         # Frame ID from path (consistent with original)
         fid = Path(fpath).parts[-4] + "/" + Path(fpath).parts[-3] + "/" + Path(fpath).stem

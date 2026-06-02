@@ -19,6 +19,7 @@ dependencies = [
     "simple-romp==1.1.4",
     "wget>=3.2",
     "omegaconf>=2.3.0",
+    "pyyaml>=6.0.2",
     "loguru>=0.7.3",
     "wandb>=0.25.1",
     "torch==2.6.0",
@@ -27,6 +28,9 @@ dependencies = [
     "chumpy",
     "tqdm>=4.67.3",
     "seaborn>=0.13.2",
+    "aitviewer>=1.14.2",
+    "glfw>=2.10.0",
+    "pyperclip>=1.11.0",
 ]
 
 [tool.uv]

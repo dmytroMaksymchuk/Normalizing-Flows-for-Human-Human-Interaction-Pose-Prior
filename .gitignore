@@ -87,3 +87,5 @@ src/train/wandb/
 wandb/
 
 .venv*/
+
+*local.yaml
