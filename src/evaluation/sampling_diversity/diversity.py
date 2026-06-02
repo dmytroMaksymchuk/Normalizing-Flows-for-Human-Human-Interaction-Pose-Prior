@@ -1,24 +1,24 @@
 import os
-import csv
 import random
 from dataclasses import dataclass
-from typing import Dict, List, Tuple
+from typing import Dict, List
 
 import torch
 import warnings
 warnings.filterwarnings("ignore", category=RuntimeWarning)
 
-from evaluation.utils import (
+from src.evaluation.utils import (
     build_windowed_test_split,
     sample_window_indices,
-    sample_frames_from_windows,
-    write_csv, sample_frames_flat,
+    sample_frames_from_windows_in_range,
+    write_csv,
 )
-from evaluation.sampling_diversity.sample import (
+from src.data_loader.InterX_Dataloader import build_interx_splits
+from src.evaluation.sampling_diversity.sample import (
     sample_with_cinn,
     sample_with_dualhuman_latent_gaussian,
 )
-from evaluation.utils import load_vposer, load_my_model, load_dualhuman_model
+from src.evaluation.utils import load_vposer, load_my_model, load_dualhuman_model
 
 
 # ---------------------------------------------------------------------------
@@ -27,32 +27,14 @@ from evaluation.utils import load_vposer, load_my_model, load_dualhuman_model
 
 @dataclass
 class EvalConfig:
-    hi4d_root:           str   = r"D:/Hi4D"
-    vposer_dir:          str   = r"../../../external/vposer/V02_05"
-
-    cinn_ckpt_path:      str   = (
-        r"../../train/output/trained_models/cinn_proxemics/act-norm_perm_merge_ELU_64_6_window-30_cinn_proxemics/"
-        r"best-epoch=042-val/loss_total=10.6908-v1.ckpt"
-    )
-    dualhuman_ckpt_path: str   = r"../../train/output/trained_models/dualhuman/act-norm_perm_merge_ELU_64_6_window-30_dualhuman/best-epoch=099-val/loss_total=86.4180.ckpt"
-
-    # Must match Hi4DDataModule exactly
-    test_ratio:  float = 0.1
-    val_ratio:   float = 0.1
-    split_seed:  int   = 13
-    window_size: int   = 30
-
-    eval_seed:           int   = 1234
+    eval_seed:           int   = 4352
     n_pairs:             int   = 50
     n_samples_per_pair:  int   = 20
 
     pose_weight:  float = 1.0
     trans_weight: float = 0.0
 
-    output_dir: str = r"../../output/goal1_eval_dualhuman_vs_cinn"
-
-    include_patterns: Tuple[str, ...] = ("smplx*.npz",)
-    exclude_patterns: Tuple[str, ...] = ()
+    output_dir: str = r"../../output/new_goal1_eval_dualhuman_vs_cinn"
 
 
 # ---------------------------------------------------------------------------
@@ -77,7 +59,7 @@ def average_pairwise_distance(
 # Main
 # ---------------------------------------------------------------------------
 
-def evaluate_diversity(cfg: EvalConfig) -> Dict:
+def evaluate_diversity(cfg: EvalConfig, shared_cfg) -> Dict:
     os.makedirs(cfg.output_dir, exist_ok=True)
     device = "cuda" if torch.cuda.is_available() else "cpu"
     print(f"Device: {device}")
@@ -85,26 +67,50 @@ def evaluate_diversity(cfg: EvalConfig) -> Dict:
     torch.manual_seed(cfg.eval_seed)
     random.seed(cfg.eval_seed)
 
-    # 1. Windowed test split — consistent with Hi4DDataModule
-    test_ds = build_windowed_test_split(
-        hi4d_root=cfg.hi4d_root,
-        test_ratio=cfg.test_ratio,
-        val_ratio=cfg.val_ratio,
-        split_seed=cfg.split_seed,
-        window_size=cfg.window_size,
-        include_patterns=cfg.include_patterns,
-        exclude_patterns=cfg.exclude_patterns,
-    )
+    # 1. Test split
+    if shared_cfg.dataset_source.lower() == "interx":
+        print("Using Inter-X test split for diversity evaluation.")
+        _, test_ds = build_interx_splits(
+            interx_root=shared_cfg.interx_root,
+            fps_downsample=shared_cfg.interx_fps_downsample,
+            split="test",
+            return_full_ds=False,
+        )
+    else:
+        print("Using Hi4D test split for diversity evaluation.")
+        test_ds = build_windowed_test_split(
+            hi4d_root=shared_cfg.hi4d_root,
+            test_ratio=shared_cfg.test_ratio,
+            val_ratio=shared_cfg.val_ratio,
+            split_seed=shared_cfg.split_seed,
+            window_size=shared_cfg.window_size,
+            include_patterns=shared_cfg.include_patterns,
+            exclude_patterns=shared_cfg.exclude_patterns,
+        )
 
     # 2. Load models
-    vposer_cinn      = load_vposer(cfg.vposer_dir, device)
-    vposer_dual      = load_vposer(cfg.vposer_dir, device)
-    cinn_model       = load_my_model(cfg.cinn_ckpt_path, vposer_cinn, device)
-    dualhuman_model  = load_dualhuman_model(cfg.dualhuman_ckpt_path, vposer_dual, device)
+    vposer_cinn      = load_vposer(shared_cfg.vposer_dir, device)
+    vposer_dual      = load_vposer(shared_cfg.vposer_dir, device)
+    cinn_model       = load_my_model(
+        shared_cfg.cinn_ckpt_path,
+        vposer_cinn,
+        device,
+        use_cond_encoder=shared_cfg.use_cond_encoder,
+        use_cond_base=shared_cfg.use_cond_base,
+    )
+    dualhuman_model  = load_dualhuman_model(shared_cfg.dualhuman_ckpt_path, vposer_dual, device)
 
-    # 3. Sample one frame per window (round-robin across windows)
+    # 3. Sample from middle of selected windows only (local frame idx 10..20).
     window_indices = sample_window_indices(test_ds, cfg.n_pairs, cfg.eval_seed)
-    samples = sample_frames_flat(test_ds, cfg.n_pairs, cfg.eval_seed, device)
+    samples = sample_frames_from_windows_in_range(
+        test_ds=test_ds,
+        window_indices=window_indices,
+        n_total=cfg.n_pairs,
+        seed=cfg.eval_seed,
+        device=device,
+        frame_start=10,
+        frame_end=20,
+    )
 
 
     # 4. Score
@@ -117,12 +123,14 @@ def evaluate_diversity(cfg: EvalConfig) -> Dict:
                 sample=sample,
                 n_samples=cfg.n_samples_per_pair,
                 device=device,
+                temperature=shared_cfg.temperature,
             )
             dual_out = sample_with_dualhuman_latent_gaussian(
                 dualhuman_model=dualhuman_model,
                 sample=sample,
                 n_samples=cfg.n_samples_per_pair,
                 device=device,
+                temperature=shared_cfg.temperature,
             )
 
         cinn_apd = average_pairwise_distance(cinn_out["pose_samples"], cfg.pose_weight)
@@ -173,7 +181,10 @@ def evaluate_diversity(cfg: EvalConfig) -> Dict:
 
 def main():
     cfg = EvalConfig()
-    evaluate_diversity(cfg)
+    raise RuntimeError(
+        "evaluate_diversity now expects shared config from evaluate.py. "
+        "Run src/evaluation/sampling_diversity/evaluate.py instead."
+    )
 
 
 if __name__ == "__main__":

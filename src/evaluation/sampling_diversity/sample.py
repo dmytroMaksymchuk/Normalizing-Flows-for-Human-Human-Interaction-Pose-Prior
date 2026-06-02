@@ -1,11 +1,11 @@
 import torch
 
-from data_augmentation.utils import axis_angle_to_matrix
+from old.data_augmentation.utils import axis_angle_to_matrix
 from evaluation.utils import unpack_sample, to_batch_tensors
 
 
 @torch.no_grad()
-def sample_with_cinn(cinn_model, sample, n_samples: int, device: str):
+def sample_with_cinn(cinn_model, sample, n_samples: int, device: str, temperature: float = 0.5):
     batch = unpack_sample(sample)
     batch = to_batch_tensors(batch, device)
 
@@ -20,6 +20,7 @@ def sample_with_cinn(cinn_model, sample, n_samples: int, device: str):
         trans_A=tr_cond,
         rot_A=rot_cond,
         n_samples=n_samples,
+        temperature=temperature,
     )
 
     return {
@@ -29,7 +30,13 @@ def sample_with_cinn(cinn_model, sample, n_samples: int, device: str):
     }
 
 @torch.no_grad()
-def sample_with_dualhuman_latent_gaussian(dualhuman_model, sample, n_samples: int, device: str):
+def sample_with_dualhuman_latent_gaussian(
+    dualhuman_model,
+    sample,
+    n_samples: int,
+    device: str,
+    temperature: float = 1.0,
+):
     batch = unpack_sample(sample)
     batch = to_batch_tensors(batch, device)
 
@@ -48,7 +55,8 @@ def sample_with_dualhuman_latent_gaussian(dualhuman_model, sample, n_samples: in
     stdB_pred = torch.exp(log_sigmaB_pred)                   # [1, D]
 
     # Sample z_B in latent space, not in u-space
-    eps = torch.randn(n_samples, dualhuman_model.latentD, device=device)  # [N, D]
+    # Temperature scales latent noise: 0 -> deterministic around mean, 1 -> default variance.
+    eps = temperature * torch.randn(n_samples, dualhuman_model.latentD, device=device)  # [N, D]
     z_samples = muB_pred.expand(n_samples, -1) + eps * stdB_pred.expand(n_samples, -1)
 
     # Decode latent samples with VPoser

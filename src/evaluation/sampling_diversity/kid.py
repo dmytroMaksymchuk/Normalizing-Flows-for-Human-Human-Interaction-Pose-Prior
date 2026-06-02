@@ -4,11 +4,15 @@ import torch
 
 
 def poly_kernel(X, Y):
+    X = np.asarray(X, dtype=np.float64)
+    Y = np.asarray(Y, dtype=np.float64)
     d = X.shape[1]
     return (X @ Y.T / d + 1.0) ** 3
 
 
 def mmd2_unbiased(X, Y, kernel_fn):
+    X = np.asarray(X, dtype=np.float64)
+    Y = np.asarray(Y, dtype=np.float64)
     n = X.shape[0]
     assert Y.shape[0] == n  # simplest: same size
 

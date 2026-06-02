@@ -24,26 +24,42 @@ def load_vposer(vposer_dir: str, device: str):
     return vp.to(device).eval()
 
 
-def load_my_model(my_ckpt_path: str, vposer, device: str, n_layers=6, hidden_dim=64):
+def load_my_model(my_ckpt_path: str, vposer, device: str, n_layers=8, hidden_dim=128, use_cond_encoder=True, use_cond_base="mlp"):
     pl_module = CINNProxemicsModule.load_from_checkpoint(
         my_ckpt_path,
         map_location=device,
         vposer=vposer,
         latentD=int(vposer.latentD),
         n_layers=n_layers,
-        hidden_dim=hidden_dim
+        hidden_dim=hidden_dim,
+        use_cond_encoder=use_cond_encoder,
+        use_cond_base=use_cond_base,
+        strict=False,
     )
-    return pl_module.model.to(device).eval()
+    model = pl_module.model.to(device).eval()
 
-def load_dualhuman_model(dualhuman_ckpt_path: str, vposer, device: str):
+    # Old checkpoints do not have learned rotation stats and will keep defaults.
+    if torch.allclose(model.rot6d_mean, torch.zeros_like(model.rot6d_mean)) and \
+       torch.allclose(model.rot6d_std, torch.ones_like(model.rot6d_std)):
+        print("[WARN] Loaded checkpoint uses default rotation stats (zeros/ones).")
+
+    return model
+
+def load_dualhuman_model(
+    dualhuman_ckpt_path: str,
+    vposer,
+    device: str,
+    hidden_dim: int = 128,
+    n_layers: int = 8,
+):
     latentD = int(vposer.latentD)
     pl_module = DualHumanModule.load_from_checkpoint(
         dualhuman_ckpt_path,
         map_location=device,
         vposer=vposer,
         latentD=latentD,
-        n_layers=6,
-        hidden_dim=64,
+        n_layers=n_layers,
+        hidden_dim=hidden_dim,
     )
     return pl_module.model.to(device).eval()
 
@@ -345,6 +361,43 @@ def sample_frames_flat(
         samples.append(to_batch_tensors(unpack_sample(win[frame]), device))
     return samples
 
+
+def sample_frames_from_windows_in_range(
+    test_ds: ConcatDataset,
+    window_indices: List[int],
+    n_total: int,
+    seed: int,
+    device: str,
+    frame_start: int,
+    frame_end: int,
+) -> List[Dict]:
+    """
+    Sample `n_total` frames from selected windows (round-robin) where the local
+    frame index is constrained to [frame_start, frame_end] inclusive.
+    """
+    if not window_indices:
+        return []
+
+    rng = random.Random(seed)
+    n_windows = len(window_indices)
+    samples = []
+
+    for i in range(n_total):
+        win_idx = window_indices[i % n_windows]
+        window = test_ds.datasets[win_idx]
+
+        lo = max(0, frame_start)
+        hi = min(len(window) - 1, frame_end)
+        if hi < lo:
+            # Fallback for very short windows: sample anywhere in this window.
+            frame = rng.randrange(len(window))
+        else:
+            frame = rng.randint(lo, hi)
+
+        samples.append(to_batch_tensors(unpack_sample(window[frame]), device))
+
+    return samples
+
 def make_derangement(n: int, seed: int) -> List[int]:
     """Permutation where no element maps to itself — used for mismatch pairing."""
     if n <= 1:
@@ -366,13 +419,14 @@ def compute_binary_metrics(
 ) -> Dict[str, float]:
     y_true  = [1] * len(pos_scores) + [0] * len(neg_scores)
     y_score = pos_scores + neg_scores
+    pair_count = min(len(pos_scores), len(neg_scores))
     return {
         "roc_auc":           float(roc_auc_score(y_true, y_score)),
         "average_precision": float(average_precision_score(y_true, y_score)),
         "pair_acc":          sum(p > n for p, n in zip(pos_scores, neg_scores))
-                             / max(len(pos_scores), 1),
+                             / max(pair_count, 1),
         "mean_margin":       sum(p - n for p, n in zip(pos_scores, neg_scores))
-                             / max(len(pos_scores), 1),
+                             / max(pair_count, 1),
         "pos_mean":          sum(pos_scores) / max(len(pos_scores), 1),
         "neg_mean":          sum(neg_scores) / max(len(neg_scores), 1),
     }
@@ -393,28 +447,102 @@ def write_csv(path: str, fieldnames: List[str], rows: List[Dict]) -> None:
 # Plots
 # ---------------------------------------------------------------------------
 
+def _format_method_name(method: str) -> str:
+    """Convert method name to thesis-friendly format."""
+    if method == "my_model":
+        return "Our CNF"
+    elif method == "dualhuman":
+        return "DH-Inspired Baseline"
+    return method
+
+
 def plot_roc_curves(
     scores_rows: List[Dict],
     methods: List[str],
     out_path: str,
 ) -> None:
-    fig, axes = plt.subplots(2, 1, figsize=(12, 8))
+    plt.style.use('seaborn-v0_8-darkgrid')
+    fig, axes = plt.subplots(2, 1, figsize=(10, 9))
+    
+    colors = {'my_model': '#1f77b4', 'dualhuman': '#ff7f0e'}
+    
     for ax, label, title in [
-        (axes[0], "mismatch", "ROC: positive vs mismatch"),
-        (axes[1], "noisy",    "ROC: positive vs noisy (all levels)"),
+        (axes[0], "mismatch", "ROC: Authentic vs. Mismatched Interaction Pairs"),
+        (axes[1], "noisy",    "ROC: Authentic vs. Noise-Perturbed Interaction Pairs (All Noise Levels)"),
     ]:
         for method in methods:
             pos = [x["score"] for x in scores_rows if x["method"] == method and x["label"] == "positive"]
             neg = [x["score"] for x in scores_rows if x["method"] == method and x["label"] == label]
             y_true, y_score = [1]*len(pos)+[0]*len(neg), pos+neg
             fpr, tpr, _ = roc_curve(y_true, y_score)
-            ax.plot(fpr, tpr, label=f"{method} (AUC={roc_auc_score(y_true, y_score):.3f})")
-        ax.plot([0, 1], [0, 1], "--", color="gray", linewidth=1)
-        ax.set(title=title, xlabel="False positive rate", ylabel="True positive rate")
-        ax.legend()
+            auc = roc_auc_score(y_true, y_score)
+            method_name = _format_method_name(method)
+            ax.plot(fpr, tpr, label=f"{method_name} (AUC = {auc:.3f})", 
+                   linewidth=2.5, color=colors.get(method, None))
+        ax.plot([0, 1], [0, 1], "--", color="#999999", linewidth=1.5, label="Random Classifier")
+        ax.set(title=title, xlabel="False Positive Rate", ylabel="True Positive Rate")
+        ax.title.set_fontsize(25)
+        ax.xaxis.label.set_fontsize(17)
+        ax.yaxis.label.set_fontsize(17)
+        ax.set_xlim([-0.02, 1.02])
+        ax.set_ylim([-0.02, 1.02])
+        ax.legend(loc='lower right', fontsize=17, framealpha=0.95)
+        ax.grid(True, alpha=0.3, linestyle='--')
+        ax.tick_params(labelsize=10)
+        for label in ax.get_xticklabels() + ax.get_yticklabels():
+            label.set_fontsize(10)
+        ax.spines['top'].set_visible(False)
+        ax.spines['right'].set_visible(False)
+    
+    fig.suptitle("ROC Curves Analysis", fontsize=26, fontweight='bold', y=0.995)
     plt.tight_layout()
-    plt.savefig(out_path, dpi=200)
+    plt.savefig(out_path, dpi=300, bbox_inches='tight')
     plt.close(fig)
+
+
+def plot_mismatch_roc_curves(
+    scores_rows: List[Dict],
+    methods: List[str],
+    output_dir: str,
+) -> None:
+    """
+    Plot ROC curves comparing positive vs mismatch distributions for each method.
+    """
+    plt.style.use('seaborn-v0_8-darkgrid')
+    fig, ax = plt.subplots(figsize=(9, 7))
+    
+    colors = {'my_model': '#1f77b4', 'dualhuman': '#ff7f0e'}
+    
+    for method in methods:
+        pos = [x["score"] for x in scores_rows if x["method"] == method and x["label"] == "positive"]
+        mis = [x["score"] for x in scores_rows if x["method"] == method and x["label"] == "mismatch"]
+        y_true, y_score = [1]*len(pos)+[0]*len(mis), pos+mis
+        fpr, tpr, _ = roc_curve(y_true, y_score)
+        auc = roc_auc_score(y_true, y_score)
+        method_name = _format_method_name(method)
+        ax.plot(fpr, tpr, label=f"{method_name} (AUC = {auc:.3f})", 
+               linewidth=2.5, color=colors.get(method, None))
+    
+    ax.plot([0, 1], [0, 1], "--", color="#999999", linewidth=1.5, label="Random Classifier")
+    ax.set(title="ROC: Authentic vs. Mismatched Interaction Pairs", xlabel="False Positive Rate", ylabel="True Positive Rate")
+    ax.set_xlim([-0.02, 1.02])
+    ax.set_ylim([-0.02, 1.02])
+    ax.legend(loc='lower right', fontsize=17, framealpha=0.95)
+    ax.grid(True, alpha=0.3, linestyle='--')
+    ax.tick_params(labelsize=10)
+    ax.spines['top'].set_visible(False)
+    ax.spines['right'].set_visible(False)
+    
+    # Set title font size
+    ax.title.set_fontsize(25)
+    ax.xaxis.label.set_fontsize(17)
+    ax.yaxis.label.set_fontsize(17)
+    
+    plt.tight_layout()
+    plt.savefig(os.path.join(output_dir, "roc_mismatch.png"), dpi=300, bbox_inches='tight')
+    plt.close(fig)
+
+
 
 
 def plot_per_noise_roc_curves(
@@ -422,23 +550,99 @@ def plot_per_noise_roc_curves(
     methods: List[str],
     output_dir: str,
 ) -> None:
+    plt.style.use('seaborn-v0_8-darkgrid')
+    colors = {'my_model': '#1f77b4', 'dualhuman': '#ff7f0e'}
+    
     noise_levels = sorted({x["noise_level"] for x in scores_rows if x["label"] == "noisy"})
     for noise_level in noise_levels:
-        fig, ax = plt.subplots(figsize=(8, 6))
+        fig, ax = plt.subplots(figsize=(9, 7))
         for method in methods:
             pos = [x["score"] for x in scores_rows if x["method"] == method and x["label"] == "positive"]
             neg = [x["score"] for x in scores_rows
                    if x["method"] == method and x["label"] == "noisy" and x["noise_level"] == noise_level]
             y_true, y_score = [1]*len(pos)+[0]*len(neg), pos+neg
             fpr, tpr, _ = roc_curve(y_true, y_score)
-            ax.plot(fpr, tpr, label=f"{method} (AUC={roc_auc_score(y_true, y_score):.3f})")
-        ax.plot([0, 1], [0, 1], "--", color="gray", linewidth=1)
-        ax.set(title=f"ROC: positive vs noisy (σ={noise_level})",
-               xlabel="False positive rate", ylabel="True positive rate")
-        ax.legend()
+            auc = roc_auc_score(y_true, y_score)
+            method_name = _format_method_name(method)
+            ax.plot(fpr, tpr, label=f"{method_name} (AUC = {auc:.3f})", 
+                   linewidth=2.5, color=colors.get(method, None))
+        ax.plot([0, 1], [0, 1], "--", color="#999999", linewidth=1.5, label="Random Classifier")
+        ax.set(xlabel="False Positive Rate", ylabel="True Positive Rate")
+        ax.set_xlim([-0.02, 1.02])
+        ax.set_ylim([-0.02, 1.02])
+        ax.legend(loc='lower right', fontsize=17, framealpha=0.95)
+        ax.grid(True, alpha=0.3, linestyle='--')
+        ax.tick_params(labelsize=10)
+        ax.spines['top'].set_visible(False)
+        ax.spines['right'].set_visible(False)
+        
+        ax.xaxis.label.set_fontsize(17)
+        ax.yaxis.label.set_fontsize(17)
+        
         plt.tight_layout()
-        plt.savefig(os.path.join(output_dir, f"roc_noise_{noise_level}.png"), dpi=200)
+        plt.savefig(os.path.join(output_dir, f"roc_noise_{noise_level}.png"), dpi=300, bbox_inches='tight')
         plt.close(fig)
+
+
+def plot_all_noise_levels_roc_curves(
+    scores_rows: List[Dict],
+    methods: List[str],
+    output_dir: str,
+) -> None:
+    """
+    Plot a single ROC diagram that overlays all noise levels for all methods.
+    Legend entries include individual sigma labels.
+    """
+    plt.style.use('seaborn-v0_8-darkgrid')
+    fig, ax = plt.subplots(figsize=(11, 8))
+
+    noise_levels = sorted({x["noise_level"] for x in scores_rows if x["label"] == "noisy"})
+    method_linestyles = {'my_model': '-', 'dualhuman': '--'}
+    cmap = plt.cm.viridis
+    n_levels = max(len(noise_levels), 1)
+
+    for method in methods:
+        pos = [x["score"] for x in scores_rows if x["method"] == method and x["label"] == "positive"]
+        method_name = _format_method_name(method)
+        for i, noise_level in enumerate(noise_levels):
+            neg = [
+                x["score"] for x in scores_rows
+                if x["method"] == method and x["label"] == "noisy" and x["noise_level"] == noise_level
+            ]
+            y_true, y_score = [1] * len(pos) + [0] * len(neg), pos + neg
+            fpr, tpr, _ = roc_curve(y_true, y_score)
+            auc = roc_auc_score(y_true, y_score)
+            color = cmap(i / (n_levels - 1)) if n_levels > 1 else cmap(0.5)
+            ax.plot(
+                fpr,
+                tpr,
+                linewidth=2.5,
+                linestyle=method_linestyles.get(method, '-'),
+                color=color,
+                label=f"{method_name}, $\\sigma$={noise_level} (AUC={auc:.3f})",
+            )
+
+    ax.plot([0, 1], [0, 1], "--", color="#999999", linewidth=1.5, label="Random Classifier")
+    fig.suptitle(
+        "ROC Curves Across All Noise Levels",
+        fontsize=26,
+        fontweight='bold',
+    )
+    ax.set_xlabel("False Positive Rate")
+    ax.set_ylabel("True Positive Rate")
+    ax.xaxis.label.set_fontsize(17)
+    ax.yaxis.label.set_fontsize(17)
+    ax.set_xlim([-0.02, 1.02])
+    ax.set_ylim([-0.02, 1.02])
+    ax.legend(loc='lower right', fontsize=13, framealpha=0.95, ncol=2)
+    ax.grid(True, alpha=0.3, linestyle='--')
+    ax.tick_params(labelsize=10)
+    ax.spines['top'].set_visible(False)
+    ax.spines['right'].set_visible(False)
+
+    plt.tight_layout()
+    plt.savefig(os.path.join(output_dir, "roc_noise_all_levels_combined.png"), dpi=300, bbox_inches='tight')
+    plt.close(fig)
 
 
 def plot_per_noise_histograms(
@@ -446,23 +650,81 @@ def plot_per_noise_histograms(
     methods: List[str],
     output_dir: str,
 ) -> None:
+    plt.style.use('seaborn-v0_8-darkgrid')
+    colors_pos = '#1f77b4'
+    colors_neg = '#ff7f0e'
+    
     noise_levels = sorted({x["noise_level"] for x in scores_rows if x["label"] == "noisy"})
     for noise_level in noise_levels:
-        fig, axes = plt.subplots(1, len(methods), figsize=(6 * len(methods), 4.5))
+        fig, axes = plt.subplots(1, len(methods), figsize=(7 * len(methods), 5))
         if len(methods) == 1:
             axes = [axes]
         for ax, method in zip(axes, methods):
             pos = [x["score"] for x in scores_rows if x["method"] == method and x["label"] == "positive"]
             neg = [x["score"] for x in scores_rows
                    if x["method"] == method and x["label"] == "noisy" and x["noise_level"] == noise_level]
-            ax.hist(pos, bins=20, alpha=0.6, density=True, label="positive")
-            ax.hist(neg, bins=20, alpha=0.6, density=True, label=f"noisy σ={noise_level}")
-            ax.set(title=method, xlabel="score", ylabel="density")
-            ax.legend()
-        plt.suptitle(f"Histograms: σ={noise_level}")
+            ax.hist(pos, bins=25, alpha=0.65, density=True, label="Positive", color=colors_pos, edgecolor='black', linewidth=1)
+            ax.hist(neg, bins=25, alpha=0.65, density=True, label=f"Noisy (σ = {noise_level})", color=colors_neg, edgecolor='black', linewidth=1)
+            method_name = _format_method_name(method)
+            ax.set(title=f"Method: {method_name}", xlabel="Score", ylabel="Density")
+            ax.legend(fontsize=15, framealpha=0.95, loc='upper right')
+            ax.grid(True, alpha=0.3, linestyle='--')
+            ax.tick_params(labelsize=9)
+            ax.spines['top'].set_visible(False)
+            ax.spines['right'].set_visible(False)
+            ax.title.set_fontsize(25)
+            ax.xaxis.label.set_fontsize(17)
+            ax.yaxis.label.set_fontsize(17)
+        fig.suptitle(
+            f"Score Distribution Comparison: Authentic vs. Noise-Perturbed Pairs ($\sigma$ = {noise_level})",
+            fontsize=24,
+            fontweight='bold',
+            y=1.00,
+        )
         plt.tight_layout()
-        plt.savefig(os.path.join(output_dir, f"hist_noise_{noise_level}.png"), dpi=200)
+        plt.savefig(os.path.join(output_dir, f"hist_noise_{noise_level}.png"), dpi=300, bbox_inches='tight')
         plt.close(fig)
+
+
+def plot_mismatch_histograms(
+    scores_rows: List[Dict],
+    methods: List[str],
+    output_dir: str,
+) -> None:
+    """
+    Plot histograms comparing positive vs mismatch distributions for each method.
+    """
+    plt.style.use('seaborn-v0_8-darkgrid')
+    colors_pos = '#1f77b4'
+    colors_neg = '#ff7f0e'
+    
+    fig, axes = plt.subplots(1, len(methods), figsize=(7 * len(methods), 5))
+    if len(methods) == 1:
+        axes = [axes]
+    for ax, method in zip(axes, methods):
+        pos = [x["score"] for x in scores_rows if x["method"] == method and x["label"] == "positive"]
+        mis = [x["score"] for x in scores_rows if x["method"] == method and x["label"] == "mismatch"]
+        ax.hist(pos, bins=25, alpha=0.65, density=True, label="Positive", color=colors_pos, edgecolor='black', linewidth=1)
+        ax.hist(mis, bins=25, alpha=0.65, density=True, label="Mismatched", color=colors_neg, edgecolor='black', linewidth=1)
+        method_name = _format_method_name(method)
+        ax.set(title=f"Method: {method_name}", xlabel="Score", ylabel="Density")
+        ax.legend(fontsize=15, framealpha=0.95, loc='upper right')
+        ax.grid(True, alpha=0.3, linestyle='--')
+        ax.tick_params(labelsize=9)
+        ax.spines['top'].set_visible(False)
+        ax.spines['right'].set_visible(False)
+        ax.title.set_fontsize(25)
+        ax.xaxis.label.set_fontsize(17)
+        ax.yaxis.label.set_fontsize(17)
+    fig.suptitle(
+        "Score Distribution Comparison: Authentic vs. Mismatched Interaction Pairs",
+        fontsize=24,
+        fontweight='bold',
+        y=1.00,
+    )
+    plt.tight_layout()
+    plt.savefig(os.path.join(output_dir, "hist_mismatch.png"), dpi=300, bbox_inches='tight')
+    plt.close(fig)
 
 
 def plot_metrics_vs_noise(
@@ -471,24 +733,41 @@ def plot_metrics_vs_noise(
     methods: List[str],
     output_dir: str,
 ) -> None:
+    plt.style.use('seaborn-v0_8-darkgrid')
+    colors = {'my_model': '#1f77b4', 'dualhuman': '#ff7f0e'}
+    
     noise_levels = sorted({x["noise_level"] for x in scores_rows if x["label"] == "noisy"})
     noise_nums   = [float(nl) for nl in noise_levels]
     metrics      = ["roc_auc", "average_precision", "pair_acc", "mean_margin"]
+    metric_labels = [
+        "Area Under ROC Curve (AUROC)",
+        "Average Precision (AP)",
+        "Pairwise Ranking Accuracy",
+        "Mean Score Margin",
+    ]
 
-    fig, axes = plt.subplots(2, 2, figsize=(12, 10))
-    for ax, metric in zip(axes.flat, metrics):
+    fig, axes = plt.subplots(2, 2, figsize=(13, 10))
+    for ax, metric, label in zip(axes.flat, metrics, metric_labels):
         for method in methods:
             values = [
                 next((r[metric] for r in per_noise_rows
                       if r["method"] == method and r["noise_level"] == nl), 0.0)
                 for nl in noise_levels
             ]
-            ax.plot(noise_nums, values, "o-", label=method, linewidth=2, markersize=8)
-        ax.set(title=metric.replace("_", " ").title(), xlabel="Noise σ", ylabel="Score")
-        ax.grid(True, alpha=0.3)
-        ax.legend()
-    plt.suptitle("Model Performance vs Noise Level")
+            method_name = _format_method_name(method)
+            ax.plot(noise_nums, values, "o-", label=method_name, linewidth=2.5, 
+                   markersize=10, color=colors.get(method, None))
+        ax.set(title=label, xlabel="Noise Level (σ)", ylabel="Score")
+        ax.grid(True, alpha=0.3, linestyle='--')
+        ax.legend(fontsize=15, framealpha=0.95, loc='best')
+        ax.tick_params(labelsize=10)
+        ax.spines['top'].set_visible(False)
+        ax.spines['right'].set_visible(False)
+        ax.title.set_fontsize(25)
+        ax.xaxis.label.set_fontsize(17)
+        ax.yaxis.label.set_fontsize(17)
+    fig.suptitle("Performance Sensitivity to Noise Magnitude", fontsize=26, fontweight='bold')
     plt.tight_layout()
-    plt.savefig(os.path.join(output_dir, "metrics_vs_noise.png"), dpi=200)
+    plt.savefig(os.path.join(output_dir, "metrics_vs_noise.png"), dpi=300, bbox_inches='tight')
     plt.close(fig)
 
