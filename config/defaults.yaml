@@ -1,0 +1,26 @@
+hi4d_root: ""
+vposer_dir: "../../../external/vposer/V02_05"
+smplx_npz: "../../../external/smplx_repo/models/smplx/SMPLX_NEUTRAL.npz"
+cinn_ckpt_path: "C:\\TU_Delft\\Thesis\\dmytro-2025\\src\\train\\output\\trained_models\\cinn_proxemics\\tr_go_upweighted_64_6_window-30_cinn_proxemics\\best-epoch=099-val/loss_total=-52.7389.ckpt"
+
+test: 0.1
+val_ratio: 0.1
+split_seed: 13
+window_size: 30
+
+include_pats:
+  - "smplx_npz/*.npz"
+
+# BEV
+show_items:
+  - "mesh"
+  - "pj2d"
+  - "j3d"
+  - "mesh_bird_view"
+  - "mesh_side_view"
+  - "center_conf"
+  - "rotate_mesh"
+only_cameras:
+  - "4"
+  - "40"
+  - "64"

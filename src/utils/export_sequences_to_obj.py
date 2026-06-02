@@ -28,7 +28,7 @@ import torch
 
 from evaluation.utils import unpack_sample
 from evaluation.image_to_mesh.lib.body_model import wrap_axis_angle
-from data_augmentation.utils import axis_angle_to_matrix, matrix_to_axis_angle
+from old.data_augmentation.utils import axis_angle_to_matrix, matrix_to_axis_angle
 from external.human_body_prior.body_model.body_model import BodyModel
 from utils.utils import export_single_pair_obj, write_obj
 from data_loader.InterX_Dataloader import build_interx_splits
