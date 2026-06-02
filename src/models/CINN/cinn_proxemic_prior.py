@@ -57,11 +57,12 @@ class ReactionPrior(nn.Module):
         vposer,
         latentD,
         hidden_dim=128,
-        n_layers=4,
-        use_cond_encoder=False,
-        use_cond_base=False,
+        n_layers=8,
+        use_cond_encoder=True,
+        use_cond_base="mlp"
     ):
         super().__init__()
+        self.target_mode = "proxemics"
         self.vposer = vposer
         self.vposer.eval()
         for p in self.vposer.parameters():
@@ -72,6 +73,8 @@ class ReactionPrior(nn.Module):
 
         self.register_buffer("trans_mean", torch.zeros(self.TRANS_DIM))
         self.register_buffer("trans_std", torch.ones(self.TRANS_DIM))
+        self.register_buffer("rot6d_mean", torch.zeros(self.ROT_DIM))
+        self.register_buffer("rot6d_std", torch.ones(self.ROT_DIM))
 
         self.flow = RealNVP(
             dim=self.joint_dim,  # now predicts z_B + d_rel + r_rel jointly
@@ -86,22 +89,38 @@ class ReactionPrior(nn.Module):
         self.trans_mean.copy_(mean)
         self.trans_std.copy_(std)
 
+    def set_rotation_stats(self, mean: torch.Tensor, std: torch.Tensor):
+        self.rot6d_mean.copy_(mean)
+        self.rot6d_std.copy_(std)
+
+    def set_proxemics_stats(
+        self,
+        trans_mean: torch.Tensor,
+        trans_std: torch.Tensor,
+        rot6d_mean: torch.Tensor,
+        rot6d_std: torch.Tensor,
+    ):
+        self.set_translation_stats(trans_mean, trans_std)
+        self.set_rotation_stats(rot6d_mean, rot6d_std)
+
     def _pack(
         self,
         z_B: torch.Tensor,       # [B, latentD]
         d_rel: torch.Tensor,     # [B, 3]  raw (unnormalized)
         r_rel_6d: torch.Tensor,  # [B, 6]
     ) -> torch.Tensor:
-        """Normalize translation and concatenate into a single flow target."""
+        """Normalize translation/rotation and concatenate into a single flow target."""
         d_norm = (d_rel - self.trans_mean) / (self.trans_std + 1e-8)
-        return torch.cat([z_B, d_norm, r_rel_6d], dim=-1)  # [B, joint_dim]
+        r_norm = (r_rel_6d - self.rot6d_mean) / (self.rot6d_std + 1e-8)
+        return torch.cat([z_B, d_norm, r_norm], dim=-1)  # [B, joint_dim]
 
     def _unpack(self, x: torch.Tensor):
         """Split and denormalize flow output into (z_B, d_rel, r_rel_6d)."""
         z_B = x[:, :self.latentD]
         d_norm = x[:, self.latentD: self.latentD + self.TRANS_DIM]
-        r_6d = x[:, self.latentD + self.TRANS_DIM:]
+        r_norm = x[:, self.latentD + self.TRANS_DIM:]
         d_rel = d_norm * (self.trans_std + 1e-8) + self.trans_mean
+        r_6d = r_norm * (self.rot6d_std + 1e-8) + self.rot6d_mean
         return z_B, d_rel, r_6d
 
     @staticmethod
@@ -135,6 +154,16 @@ class ReactionPrior(nn.Module):
     def encode_pose(self, pose):
         """pose: [B, 21, 3] -> z: [B, latentD]"""
         return self.vposer.encode(pose).mean
+    
+    def forward_normalize(self, poseA, poseB, trans_A, rot_A, trans_B, rot_B):
+        with torch.no_grad():
+            z_A = self.encode_pose(poseA)  # [B, latentD]
+            z_B = self.encode_pose(poseB)  # [B, latentD]
+
+        d_rel, r_rel_6d = self.compute_relative_transform(trans_A, rot_A, trans_B, rot_B)
+        target = self._pack(z_B, d_rel, r_rel_6d)  # [B, joint_dim]
+        z_base, log_p = self.flow.forward(target, c=z_A)
+        return z_base, log_p
 
     def forward(self, poseA, poseB, trans_A, rot_A, trans_B, rot_B):
         """
@@ -209,6 +238,103 @@ class ReactionPrior(nn.Module):
             R_rel_flat.reshape(B, N, 3, 3),
             log_prob,
         )
+
+
+class PoseOnlyPrior(nn.Module):
+    """
+    cINN for p(z_B | z_A). Pose-only ablation without relative translation/rotation.
+    Output:
+        - z_B : VPoser latent of person B [B, latentD]
+    """
+
+    def __init__(
+        self,
+        vposer,
+        latentD,
+        hidden_dim=128,
+        n_layers=8,
+        use_cond_encoder=True,
+        use_cond_base="mlp",
+    ):
+        super().__init__()
+        self.target_mode = "pose_only"
+        self.vposer = vposer
+        self.vposer.eval()
+        for p in self.vposer.parameters():
+            p.requires_grad = False
+
+        self.latentD = int(latentD)
+        self.flow = RealNVP(
+            dim=self.latentD,
+            condition_dim=self.latentD,
+            hidden_dim=hidden_dim,
+            n_layers=n_layers,
+            use_cond_encoder=use_cond_encoder,
+            use_cond_base=use_cond_base,
+        )
+
+    @torch.no_grad()
+    def encode_pose(self, pose):
+        """pose: [B, 21, 3] -> z: [B, latentD]"""
+        return self.vposer.encode(pose).mean
+
+    def _pack(self, z_B: torch.Tensor) -> torch.Tensor:
+        return z_B
+
+    def _unpack(self, x: torch.Tensor) -> torch.Tensor:
+        return x
+
+    def forward(self, poseA, poseB):
+        """
+        Training forward pass.
+
+        Args:
+          poseA, poseB  : [B, 21, 3]  body poses in VPoser format
+
+        Returns dict with latents and log-prob for NLL computation.
+        """
+        with torch.no_grad():
+            z_A = self.encode_pose(poseA)
+            z_B = self.encode_pose(poseB)
+
+        target_BA = self._pack(z_B)
+        log_prob_BA = self.flow.log_prob(target_BA, c=z_A)
+
+        target_AB = self._pack(z_A)
+        log_prob_AB = self.flow.log_prob(target_AB, c=z_B)
+
+        return {
+            "z_A": z_A,
+            "z_B": z_B,
+            "log_prob_BA": log_prob_BA,
+            "log_prob_AB": log_prob_AB,
+        }
+
+    @torch.no_grad()
+    def sample_reaction(self, poseA, n_samples=1, temperature=1.0, custom_mu=None):
+        """
+        Sample pose-only reactions given person A's pose.
+
+        Returns:
+          poseB_samples : [B, n_samples, 21, 3]  or  [B, 21, 3] if n_samples==1
+          log_prob      : [B, n_samples]
+        """
+        z_A = self.encode_pose(poseA)
+        z_samples, log_prob = self.flow.sample(
+            c=z_A,
+            n_samples=n_samples,
+            temperature=temperature,
+            custom_mu=custom_mu,
+        )
+
+        B, N, _ = z_samples.shape
+        z_flat = z_samples.reshape(B * N, self.latentD)
+        poseB_flat = self.vposer.decode(z_flat)["pose_body"]
+
+        if n_samples == 1:
+            return poseB_flat.reshape(B, 21, 3), log_prob
+
+        return poseB_flat.reshape(B, N, 21, 3), log_prob
 
 def reaction_prior_loss(out, lambda_sym=1.0, latentD=32):
     """

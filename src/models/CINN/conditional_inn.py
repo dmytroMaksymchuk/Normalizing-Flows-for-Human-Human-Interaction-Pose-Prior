@@ -147,14 +147,14 @@ class RealNVP(nn.Module):
         hidden_dim,
         n_layers,
         seed=13,
-        use_cond_encoder=False,
-        use_cond_base=False,
+        use_cond_encoder=True,
+        use_cond_base="mlp" # options: none, linear, mlp
     ):
         super().__init__()
         self.dim = dim
         self.condition_dim = condition_dim
         self.use_cond_encoder = bool(use_cond_encoder)
-        self.use_cond_base = bool(use_cond_base)
+        self.use_cond_base = use_cond_base
         
         # Optional context network g(c) -> h for conditional coupling.
         # When disabled (legacy mode), h == c.
@@ -169,8 +169,16 @@ class RealNVP(nn.Module):
             self.cond_encoder = nn.Identity()
 
         # Optional conditional Gaussian base p(z|c).
-        if self.use_cond_base:
+        if self.use_cond_base == "linear":
             self.base_head = nn.Linear(self.condition_dim, 2 * dim)
+        elif self.use_cond_base == "mlp":
+            self.base_head = nn.Sequential(
+                nn.Linear(self.condition_dim, hidden_dim),
+                nn.ELU(),
+                nn.Linear(hidden_dim, hidden_dim),
+                nn.ELU(),
+                nn.Linear(hidden_dim, 2 * dim)
+            )
         else:
             self.base_head = None
         
@@ -196,7 +204,8 @@ class RealNVP(nn.Module):
         for layer in self.layers:
             z, log_det = layer.forward(z, h)
             log_det_sum += log_det
-        return z, log_det_sum
+        log_pz = self._log_prob_cond_base(z, h)
+        return z, log_pz + log_det_sum
 
     def inverse(self, z, c):
         h = self._cond_features(c)
@@ -223,7 +232,9 @@ class RealNVP(nn.Module):
 
         if custom_mu is not None:
             mu = custom_mu
-            log_sigma = torch.zeros_like(mu)
+            log_sigma = torch.ones_like(mu) * np.log(temperature)
+            mu_base, log_sigma_base = self._base_stats(h)
+            print(f"Difference between custom_mu and base mu: {(mu - mu_base).abs().mean().item():.4f}")
 
         else:
             mu, log_sigma = self._base_stats(h)  # [B, dim], [B, dim]
@@ -259,12 +270,13 @@ class RealNVP(nn.Module):
         return self.cond_encoder(c)
     
     def _base_stats(self, h):
-        if not self.use_cond_base:
+        if not self.use_cond_base or self.base_head is None:
             mu = torch.zeros(h.shape[0], self.dim, device=h.device, dtype=h.dtype)
             log_sigma = torch.zeros_like(mu)
             return mu, log_sigma
 
         mu, log_sigma = self.base_head(h).chunk(2, dim=-1)
+        # print(f"Base stats - mu mean: {mu.mean().item():.4f}, log_sigma mean: {log_sigma.mean().item():.4f}")
         log_sigma = torch.clamp(log_sigma, min=-7.0, max=5.0)
         return mu, log_sigma
     
