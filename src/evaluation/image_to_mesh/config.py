@@ -1,6 +1,8 @@
-from dataclasses import dataclass, field
+from dataclasses import dataclass, fields
 import re
 from pathlib import Path
+
+import yaml
 
 
 @dataclass
@@ -11,8 +13,12 @@ class BEVRefineConfig:
     smplx_npz:  str = r"../../../external/smplx_repo/models/smplx/SMPLX_NEUTRAL.npz"
 
     # ── Model ─────────────────────────────────────────────────────────────────
-    cinn_ckpt_path: str = r"C:\TU_Delft\Thesis\dmytro-2025\output\trained_models\cinn_proxemics\aug_online_64_6_window-30_cinn_proxemics\best-epoch=080-val/loss_total=9.4367.ckpt"
+    #cinn_ckpt_path: str = r"C:\TU_Delft\Thesis\dmytro-2025\output\trained_models\cinn_proxemics\aug_online_64_6_window-30_cinn_proxemics\best-epoch=080-val/loss_total=9.4367.ckpt"
 
+    #Trained on Inter-x
+    cinn_ckpt_path: str = r"C:\TU_Delft\Thesis\dmytro-2025\output\trained_models\cinn_proxemics\interx_cond_128_8_window-30_cinn_proxemics\best-epoch=091-val/loss_total=-75.3491-v1.ckpt"
+
+    
     # cinn_ckpt_path: str = (
     #     r"../../train/output/trained_models/cinn_proxemics/act-norm_perm_merge_ELU_64_6_window-30_cinn_proxemics/"
     #     r"best-epoch=067-val/loss_total=9.2877.ckpt"
@@ -21,8 +27,10 @@ class BEVRefineConfig:
     #     r"\tr_go_upweighted_64_6_window-30_cinn_proxemics" \
     #     r"\best-epoch=099-val/loss_total=-52.7389.ckpt"
     num_betas: int = 16
-    cinn_n_layers: int = 6
-    cinn_hidden_dim: int = 64
+    cinn_n_layers: int = 8
+    cinn_hidden_dim: int = 128
+    use_cond_encoder: bool = True
+    use_cond_base: str = "linear"  # Must match training: "linear" for Inter-X, "mlp" for older models
 
     # ── Dataset root ──────────────────────────────────────────────────────────
     dataset_root: str = r"E:\TUDelft\Thesis\Hi4D"
@@ -47,19 +55,29 @@ class BEVRefineConfig:
     run_name: str | None = "added_openpose"
 
     # ── Optimization parameters ───────────────────────────────────────────────
-    lambda_data:   float = 1e-2
-    lambda_priors: tuple = (1e-2,)
+    lambda_data:   float = 0.01
+    
+    lambda_priors: tuple = (0.0,)
+    lambda_vposer: float = 0.1 # 1e-1  
+    lambda_betas:  float = 0.1 #1e-3  # Body shape regularization (toward mean shape)
     use_openpose_loss: bool = True
     openpose_loss_mode: str = "replace"  # "aux" | "replace"
     lambda_openpose: float = 1.0
     openpose_conf_threshold: float = 0.2
     openpose_use_confidence_weights: bool = True
-    steps:         int   = 100
-    lr:            float = 1e-2
-    lr_go:         float = 1e-3
-    lr_tr:         float = 1e-3
+    steps:         int   = 500
+    lr:            float = 1e-3
+    lr_go:         float = 1e-2
+    lr_tr:         float = 1e-2
+    lr_betas:      float = 1e-2  
     grad_clip:     float = 0.0
     verbose_every: int   = 10
+
+    # ── Lambda Prior Scheduling ───────────────────────────────────────────────
+    lambda_prior_schedule: str = "two_stage_cosine"  # "constant" | "cosine" | "two_stage_cosine"
+    lambda_prior_final_ratio: float = 0.8   # final multiplier (1.0 at start, this at end)
+    lambda_prior_plateau_steps: int = 400   # for two_stage_cosine: steps with no decay
+    lambda_prior_min: float | None = None   # optional absolute minimum (None = no clamp)
 
     # OpenPose JSON discovery
     openpose_rel_patterns: tuple[str, ...] = (
@@ -70,7 +88,7 @@ class BEVRefineConfig:
     )
 
     init_mode: str = "bev"  # "bev" | "tpose"
-    tpose_center_transl: tuple[float, float, float] | None = None
+    
 
     def __post_init__(self):
         repo_root = Path(__file__).resolve().parents[3]
@@ -122,6 +140,33 @@ class BEVRefineConfig:
             return cand_repo
 
         return p
+
+    @classmethod
+    def from_yaml(cls, config_path: str | None = None, **overrides):
+        """Build a config from YAML plus explicit overrides.
+
+        Unknown keys are ignored so config files can carry extra notes without
+        breaking the runtime.
+        """
+        payload: dict = {}
+        if config_path:
+            path = Path(config_path)
+            if not path.is_file():
+                raise FileNotFoundError(config_path)
+            payload.update(yaml.safe_load(path.read_text(encoding="utf-8-sig")) or {})
+
+        payload.update(overrides)
+
+        valid_fields = {f.name for f in fields(cls)}
+        filtered = {k: v for k, v in payload.items() if k in valid_fields}
+
+        # Normalize common list-valued settings back to tuples.
+        for key in ("cam_ids", "target_window_indices", "include_pairs", "exclude_pairs", "include_categories", "exclude_categories", "include_frames", "exclude_frames", "openpose_rel_patterns", "lambda_priors"):
+            if key in filtered and isinstance(filtered[key], list):
+                filtered[key] = tuple(filtered[key])
+        
+
+        return cls(**filtered)
 
 
     def _bev_npz_dir(self, pair: str, category: str, cam_id: int) -> Path:

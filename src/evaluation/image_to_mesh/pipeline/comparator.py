@@ -8,9 +8,11 @@ import numpy as np
 import torch
 
 from evaluation.image_to_mesh.config import BEVRefineConfig
-from evaluation.image_to_mesh.project_bev_image import hi4d_world_to_bev_camera, project_points_perspective
-from evaluation.image_to_mesh.utils import load_hi4d_camera, load_npz_as_dict, to_np
-from evaluation.image_to_mesh.visualize_utils import visualize_points_on_image
+from evaluation.image_to_mesh.lib.projection import hi4d_world_to_bev_camera, project_points_perspective
+from evaluation.image_to_mesh.lib.camera import load_hi4d_camera
+from evaluation.image_to_mesh.lib.io import load_npz_as_dict
+from evaluation.image_to_mesh.utils import to_np
+from evaluation.image_to_mesh.lib.visualization import visualize_points_on_image
 from external.human_body_prior.body_model.body_model import BodyModel
 
 from evaluation.image_to_mesh.metrics import eval_two_person
@@ -156,6 +158,7 @@ class SMPLXAdapter:
                 trans=params.transl.reshape(1, 3).cpu(),
                 betas=params.betas.cpu(),
             )
+
 
 class BodyReconstructionComparator:
     def __init__(self, cfg: BEVRefineConfig, body_model_smplx: Optional[BodyModel] = None):
@@ -575,7 +578,7 @@ class BodyReconstructionComparator:
         visualize_points_on_image(image_path, pts2d_list, labels_list=labels,
                                   output_path=output_path, radius=1, **kwargs)
 
-    # ── mesh rendering ────────────────────────────────────────────────────────
+    # ── mesh rendering ───────────────────────────────────────────────────────-
 
     _SOURCE_COLORS: dict[str, tuple] = {
         "bev":       (0,   0,   255),

@@ -9,7 +9,8 @@ import torch
 
 # (openpose BODY_25 idx, projected SMPL-X idx)
 DEFAULT_BODY25_TO_SMPLX22 = (
-    # (1, 12),   # neck                 --> different placement
+    (0, 15),   # nose                 
+    (1, 12),   # neck                 --> slightly different placement
     (2, 17),   # right shoulder
     (3, 19),   # right elbow
     (4, 21),   # right wrist
@@ -43,7 +44,7 @@ def _perspective_project_torch(
     W: int,
     fov_deg: float = 60.0,
 ) -> torch.Tensor:
-    # Keep projection consistent with project_bev_image.project_points_perspective.
+    # Keep projection consistent with lib.mesh_render.perspective_projection_bev.
     f = max(H, W) / (2.0 * math.tan(math.radians(fov_deg / 2.0)))
     cx, cy = W / 2.0, H / 2.0
 

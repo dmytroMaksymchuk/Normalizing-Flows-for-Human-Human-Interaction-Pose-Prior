@@ -4,18 +4,11 @@ import os
 import numpy as np
 import torch
 
-from evaluation.image_to_mesh.body_reconstruciton_comparison import BodyReconstructionComparator
 from evaluation.image_to_mesh.config import BEVRefineConfig
 from evaluation.image_to_mesh.pipeline.refinement import denoise_batch_simultaneous
-from evaluation.image_to_mesh.pipeline.utils import (
-    load_openpose_people_from_json,
-    match_openpose_people_to_ab,
-    save_bev_openpose_overlay,
-)
-from evaluation.image_to_mesh.project_bev_image import project_points_perspective
-from evaluation.image_to_mesh.utils import load_npz_as_dict
-from evaluation.image_to_mesh.pipeline.initialization import create_tpose_dict, compute_avg_betas_from_dataset
-from evaluation.utils import load_vposer, load_my_model
+from evaluation.image_to_mesh.pipeline.refinement_common import load_refinement_components, prepare_case_inputs
+from evaluation.image_to_mesh.pipeline.utils import match_openpose_people_to_ab, save_bev_openpose_overlay
+from evaluation.image_to_mesh.lib.projection import project_points_perspective
 
 def worker(task_queue, result_queue, cfg_dict, worker_id, device_str="cuda:0", debug_mode=False):
     device = torch.device(device_str if torch.cuda.is_available() else "cpu")
@@ -23,18 +16,7 @@ def worker(task_queue, result_queue, cfg_dict, worker_id, device_str="cuda:0", d
         torch.cuda.set_device(device)
 
     cfg = BEVRefineConfig(**cfg_dict)
-    vp = load_vposer(cfg.vposer_dir, device)
-    reaction_model = load_my_model(cfg.cinn_ckpt_path, vp, device, n_layers=cfg.cinn_n_layers, hidden_dim=cfg.cinn_hidden_dim)
-    comparator = BodyReconstructionComparator(cfg)
-
-    # Pre-compute average betas from training dataset if using t-pose mode
-    avg_betas = None
-    if cfg.init_mode == "tpose":
-        if debug_mode:
-            print(f"[Worker {worker_id}] Computing average betas from training dataset...")
-        avg_betas = compute_avg_betas_from_dataset(cfg.dataset_root, num_betas=cfg.num_betas)
-        if debug_mode:
-            print(f"[Worker {worker_id}] Average betas computed")
+    vp, reaction_model, comparator, avg_betas, avg_transl, avg_go = load_refinement_components(cfg, device, debug_mode=debug_mode, worker_label=f"Worker {worker_id}")
 
     while True:
         try:
@@ -47,40 +29,19 @@ def worker(task_queue, result_queue, cfg_dict, worker_id, device_str="cuda:0", d
 
         pair, category, cam_id, frame_id, l_prior = task
         try:
-            # Load initialization dict (either BEV or t-pose)
-            if cfg.init_mode == "tpose":
-                # Load GT (for other data, even though we use avg betas)
-                gt_dict = load_npz_as_dict(
-                    cfg.gt_npz_path(pair, category, frame_id),
-                    num_betas=cfg.num_betas,
-                )
-                # Create t-pose initialization using average training betas
-                init_dict = create_tpose_dict(
-                    num_betas=cfg.num_betas,
-                    center_transl=cfg.tpose_center_transl,
-                    avg_betas=avg_betas,
-                )
-            else:  # "bev" mode (default)
-                init_dict = load_npz_as_dict(
-                    cfg.bev_npz_path(pair, category, frame_id, cam_id),
-                    num_betas=cfg.num_betas,
-                )
-                gt_dict = load_npz_as_dict(
-                    cfg.gt_npz_path(pair, category, frame_id),
-                    num_betas=cfg.num_betas,
-                )
-
-            image_path = cfg.image_path(pair, category, frame_id, cam_id)
-
-            openpose_people = None
-            openpose_json_path = None
-            if cfg.use_openpose_loss:
-                openpose_json_path = cfg.openpose_json_path(pair, category, frame_id, cam_id)
-                if openpose_json_path is not None:
-                    openpose_people = load_openpose_people_from_json(openpose_json_path)
+            init_dict, gt_dict, image_path, openpose_people, openpose_json_path = prepare_case_inputs(
+                cfg,
+                pair,
+                category,
+                cam_id,
+                frame_id,
+                avg_betas=avg_betas,
+                avg_transl=avg_transl,
+                avg_go=avg_go
+            )
 
             # BEV overlay visualization (only in BEV mode)
-            if cfg.init_mode == "bev" and openpose_people:
+            if cfg.init_mode == "bev" or cfg.init_mode == "tpose" and openpose_people:
                 try:
                     h, w = comparator._image_hw(image_path)
                     bev_cam_npz_path = cfg.bev_camera_npz_path(pair, category, frame_id, cam_id)
@@ -131,6 +92,7 @@ def worker(task_queue, result_queue, cfg_dict, worker_id, device_str="cuda:0", d
                 pairs=[init_dict],
                 lambda_data=cfg.lambda_data,
                 lambda_prior=l_prior,
+                lambda_vposer=cfg.lambda_vposer,
                 steps=cfg.steps,
                 lr=cfg.lr,
                 lr_go=cfg.lr_go,
@@ -144,6 +106,10 @@ def worker(task_queue, result_queue, cfg_dict, worker_id, device_str="cuda:0", d
                 openpose_conf_threshold=cfg.openpose_conf_threshold,
                 openpose_use_confidence_weights=cfg.openpose_use_confidence_weights,
                 debug_mode=debug_mode,
+                lambda_prior_schedule=cfg.lambda_prior_schedule,
+                lambda_prior_final_ratio=cfg.lambda_prior_final_ratio,
+                lambda_prior_plateau_steps=cfg.lambda_prior_plateau_steps,
+                lambda_prior_min=cfg.lambda_prior_min,
             )
 
             results_dict = {

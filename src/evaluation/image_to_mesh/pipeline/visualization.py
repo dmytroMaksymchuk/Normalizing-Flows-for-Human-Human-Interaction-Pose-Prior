@@ -3,10 +3,10 @@ import os
 import numpy as np
 import torch
 
-from evaluation.image_to_mesh.body_reconstruciton_comparison import BodyReconstructionComparator, ReconstructionSource
+from evaluation.image_to_mesh.pipeline.comparator import BodyReconstructionComparator, ReconstructionSource
 from evaluation.image_to_mesh.config import BEVRefineConfig
-from evaluation.image_to_mesh.project_bev_image import hi4d_world_to_bev_camera
-from evaluation.image_to_mesh.utils import load_hi4d_camera
+from evaluation.image_to_mesh.lib.projection import hi4d_world_to_bev_camera
+from evaluation.image_to_mesh.lib.camera import load_hi4d_camera
 from src.utils.utils import export_single_pair_obj
 
 _g_viz_comparator: BodyReconstructionComparator | None = None
@@ -98,14 +98,14 @@ def _viz_task(
     )
 
     hi4d_source = comp.load_hi4d_gt(gt_npz_path, camera_npz_path, cam_id, image_path)
-    flip_for_viz = comp.cfg.init_mode == "bev"
+    # Always apply r_x180 flip: body model always outputs Y-up, needs Y-down for BEV projection
     init_source = comp.get_refined_source(
         iA, iB,
         igA, igB,
         itA, itB,
         ibA, ibB,
         label=f"T-Pose Init (l_prior={l_prior})",
-        flip=flip_for_viz,
+        flip=True,
     )
 
     # Pass the PyTorch tensors to get_refined_source
@@ -115,7 +115,7 @@ def _viz_task(
         tA, tB,
         bA, bB,
         label=f"Refined (l_prior={l_prior})",
-        flip=flip_for_viz,
+        flip=True,
     )
 
     if comp.cfg.init_mode == "tpose":

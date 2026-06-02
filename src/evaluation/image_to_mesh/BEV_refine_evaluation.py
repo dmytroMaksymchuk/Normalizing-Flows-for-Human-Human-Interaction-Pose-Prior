@@ -16,8 +16,8 @@ from evaluation.image_to_mesh.pipeline.gpu_worker import worker
 
 from evaluation.image_to_mesh.config import BEVRefineConfig
 from evaluation.image_to_mesh.eval_losses import compute_pcc
-from evaluation.image_to_mesh.body_reconstruciton_comparison import BodyReconstructionComparator
-from evaluation.image_to_mesh.utils import save_metrics_csv
+from evaluation.image_to_mesh.pipeline.comparator import BodyReconstructionComparator
+from evaluation.image_to_mesh.lib.io import save_metrics_csv
 from src.utils.utils import export_single_pair_obj
 
 N_VIZ_WORKERS = 4
@@ -46,9 +46,6 @@ def main(debug_target=None, run_name=None):
 
     runs = cfg.discover_runs_windowed()
 
-    # =======================================================
-    # DEBUG FILTERING LOGIC
-    # =======================================================
     if debug_target:
         d_pair, d_cat, d_cam, d_frame = debug_target
         runs = [r for r in runs if

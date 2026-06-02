@@ -2,6 +2,14 @@ import numpy as np
 import torch
 from external.human_body_prior.body_model.body_model import BodyModel
 
+from evaluation.image_to_mesh.metrics import (
+    root_align,
+    compute_similarity_transform,
+    keypoint_mpjpe,
+    joint_pa_mpjpe_two_person,
+    eval_two_person,
+)
+
 
 def _get_verts(
     bm: BodyModel,
@@ -39,10 +47,10 @@ def _contact_mask(
 
 def compute_pcc(
     bm: BodyModel,
-    # ── Ground-truth pair ──────────────────────────────────────
+    #  Ground-truth pair 
     pose_A_gt,  go_A_gt,  tr_A_gt,  betas_A,
     pose_B_gt,  go_B_gt,  tr_B_gt,  betas_B,
-    # ── Predicted pair (BEV / refined / …) ────────────────────
+    #  Predicted pair (BEV / refined / …) 
     pose_A_pred, go_A_pred, tr_A_pred,
     pose_B_pred, go_B_pred, tr_B_pred,
     device: torch.device,
@@ -70,19 +78,19 @@ def compute_pcc(
     """
     device = "cpu"
 
-    # ── 1. Vertices ───────────────────────────────────────────────────────────
+    #  1. Vertices 
     vA_gt   = _get_verts(bm, pose_A_gt,   go_A_gt,   tr_A_gt,   betas_A, device)
     vB_gt   = _get_verts(bm, pose_B_gt,   go_B_gt,   tr_B_gt,   betas_B, device)
     vA_pred = _get_verts(bm, pose_A_pred, go_A_pred, tr_A_pred, betas_A, device)
     vB_pred = _get_verts(bm, pose_B_pred, go_B_pred, tr_B_pred, betas_B, device)
 
-    # ── 2. Contact masks ──────────────────────────────────────────────────────
+    #  2. Contact masks 
     gt_mask_A   = _contact_mask(vA_gt,   vB_gt,   contact_threshold)
     gt_mask_B   = _contact_mask(vB_gt,   vA_gt,   contact_threshold)
     pred_mask_A = _contact_mask(vA_pred, vB_pred, contact_threshold)
     pred_mask_B = _contact_mask(vB_pred, vA_pred, contact_threshold)
 
-    # ── 3. Counts ─────────────────────────────────────────────────────────────
+    #  3. Counts 
     n_gt_A    = int(gt_mask_A.sum())
     n_gt_B    = int(gt_mask_B.sum())
     n_pred_A  = int(pred_mask_A.sum())
@@ -90,7 +98,7 @@ def compute_pcc(
     correct_A = int((gt_mask_A & pred_mask_A).sum())
     correct_B = int((gt_mask_B & pred_mask_B).sum())
 
-    # ── 4. Per-body precision / recall / F1 ──────────────────────────────────
+    #  4. Per-body precision / recall / F1 
     def _prf(correct: int, n_gt: int, n_pred: int):
         recall    = correct / n_gt    if n_gt    > 0 else 0.0
         precision = correct / n_pred  if n_pred  > 0 else 0.0
@@ -101,24 +109,24 @@ def compute_pcc(
     prec_A, rec_A, f1_A = _prf(correct_A, n_gt_A, n_pred_A)
     prec_B, rec_B, f1_B = _prf(correct_B, n_gt_B, n_pred_B)
 
-    # ── 5. Macro-average over both bodies ─────────────────────────────────────
+    #  5. Macro-average over both bodies 
     pcc_recall    = (rec_A  + rec_B)  / 2
     pcc_precision = (prec_A + prec_B) / 2
     pcc_f1        = (f1_A   + f1_B)   / 2
 
     return {
-        # ── Aggregate (report these in the table) ──────────────────────────
+        #  Aggregate (report these in the table) 
         "pcc_recall":      pcc_recall,
         "pcc_precision":   pcc_precision,
         "pcc_f1":          pcc_f1,          # ← primary metric
-        # ── Per-body breakdown ─────────────────────────────────────────────
+        #  Per-body breakdown 
         # "pcc_recall_A":    rec_A,
         # "pcc_recall_B":    rec_B,
         # "pcc_precision_A": prec_A,
         # "pcc_precision_B": prec_B,
         # "pcc_f1_A":        f1_A,
         # "pcc_f1_B":        f1_B,
-        # ── Raw counts (diagnostic) ────────────────────────────────────────
+        #  Raw counts (diagnostic) 
         # "n_contact_gt_A":    n_gt_A,
         # "n_contact_gt_B":    n_gt_B,
         # "n_contact_pred_A":  n_pred_A,
@@ -165,19 +173,19 @@ def compute_reconstruciton_metrics(
     tr_B_ref,       # (1, 3)  refined transl B
     root_idx=0,     # pelvis joint index in SMPL-X joint set
 ):
-    # ── Get joints for BEV ────────────────────────────────────────────────────
+    #  Get joints for BEV 
     joints_bev_a = get_joints(bm, pair["poseA"].unsqueeze(0),
                               pair["goA"], pair["trA"], pair["betasA"])
     joints_bev_b = get_joints(bm, pair["poseB"].unsqueeze(0),
                               pair["goB"], pair["trB"], pair["betasB"])
 
-    # ── Get joints for refined ────────────────────────────────────────────────
+    #  Get joints for refined 
     joints_ref_a = get_joints(bm, refinedA.cpu(),
                               go_A_ref, tr_A_ref, pair["betasA"])
     joints_ref_b = get_joints(bm, refinedB.cpu(),
                               go_B_ref, tr_B_ref, pair["betasB"])
 
-    # ── Root-align each person for per-person metrics ─────────────────────────
+    #  Root-align each person for per-person metrics 
     bev_a_r = root_align(joints_bev_a, root_idx)
     bev_b_r = root_align(joints_bev_b, root_idx)
     ref_a_r = root_align(joints_ref_a, root_idx)
@@ -201,132 +209,6 @@ def compute_reconstruciton_metrics(
     )
     return metrics
 
-
-def compute_similarity_transform(S1, S2):
-    """Procrustes similarity transform (sR, t): aligns S1 to S2.
-
-    Args:
-        S1 (np.ndarray): predicted joints, shape (K, 3) or (3, K)
-        S2 (np.ndarray): target joints,    shape (K, 3) or (3, K)
-    Returns:
-        S1_hat (np.ndarray): S1 aligned to S2, same shape as input S1
-    """
-    transposed = False
-    if S1.shape[0] != 3 and S1.shape[0] != 2:
-        S1, S2 = S1.T, S2.T
-        transposed = True
-
-    mu1 = S1.mean(axis=1, keepdims=True)
-    mu2 = S2.mean(axis=1, keepdims=True)
-    SS1 = S1 - mu1
-    SS2 = S2 - mu2
-
-    var1 = np.sum(SS1 ** 2)
-
-    K = SS2 @ SS1.T
-
-    U, sig, Vh = np.linalg.svd(K)
-    Z = np.eye(U.shape[0])
-    Z[-1, -1] *= np.sign(np.linalg.det(U @ Vh))
-    R = U @ Z @ Vh
-
-    scale = np.sum(sig * np.diag(Z)) / var1
-    t = mu2 - scale * (R @ mu1)
-    S1_hat = scale * (R @ S1) + t
-
-    if transposed:
-        S1_hat = S1_hat.T
-    return S1_hat
-
-
-# identical to mmpose
-def keypoint_mpjpe(pred, gt, mask, alignment='none'):
-    """Mean per-joint position error (MPJPE / PA-MPJPE).
-
-    Args:
-        pred      (np.ndarray): predicted keypoints, shape (N, K, 3)
-        gt        (np.ndarray): ground-truth keypoints, shape (N, K, 3)
-        mask      (np.ndarray): valid joints boolean mask, shape (N, K).
-                                False = occluded/invalid, excluded from mean.
-        alignment (str): 'none' → raw MPJPE
-                         'procrustes' → PA-MPJPE (per-sample Procrustes)
-                         'scale'      → scale-only alignment
-
-    Returns:
-        float: mean error in the same unit as input (mm if inputs are in mm)
-
-    Note: keypoint_mpjpe returns a SINGLE float regardless of alignment.
-          Call it twice to get both MPJPE and PA-MPJPE.
-    """
-    assert mask.any(), "mask must have at least one True entry"
-
-    if alignment == 'procrustes':
-        pred = np.stack([
-            compute_similarity_transform(pred_i, gt_i)
-            for pred_i, gt_i in zip(pred, gt)
-        ])
-    elif alignment == 'scale':
-        pred_dot_pred = np.einsum('nkc,nkc->n', pred, pred)
-        pred_dot_gt   = np.einsum('nkc,nkc->n', pred, gt)
-        pred = pred * (pred_dot_gt / pred_dot_pred)[:, None, None]
-    elif alignment != 'none':
-        raise ValueError(f"Unknown alignment: {alignment!r}")
-
-    return np.linalg.norm(pred - gt, ord=2, axis=-1)[mask].mean()
-
-def root_align(joints, root_idx=0):
-    """
-    Subtract root joint (pelvis) per sample.
-    """
-    return joints - joints[:, root_idx:root_idx + 1, :]
-
-
-def joint_pa_mpjpe_two_person(pred_a, gt_a, pred_b, gt_b):
-    """BUDDI-style joint two-person PA-MPJPE.
-
-    Concatenates both people's joints and runs a SINGLE Procrustes per frame.
-    This penalises errors in relative placement between the two people.
-    Do NOT root-align before calling — world/camera-space coords are needed.
-
-    Args:
-        pred_a, gt_a: (N, K, 3) — person A predicted / ground-truth
-        pred_b, gt_b: (N, K, 3) — person B predicted / ground-truth
-    Returns:
-        float: joint PA-MPJPE in mm
-    """
-    pred_joint = np.concatenate([pred_a, pred_b], axis=1)   # (N, 2K, 3)
-    gt_joint   = np.concatenate([gt_a,   gt_b],   axis=1)
-    mask_joint = np.ones(pred_joint.shape[:2], dtype=bool)
-    return keypoint_mpjpe(pred_joint, gt_joint, mask_joint, alignment='procrustes')
-
-def eval_two_person(pred_a, gt_a, pred_b, gt_b, mask=None, root_idx=0):
-    """Compute all metrics for a two-person prediction batch.
-
-    Args:
-        pred_a, gt_a, pred_b, gt_b: (N, K, 3) in world/camera coords (mm)
-        mask: (N, K) bool, True = valid joint. If None, all joints are used.
-        root_idx: pelvis joint index (0 for SMPL/SMPL-X)
-    Returns:
-        dict with keys: mpjpe_a, pa_mpjpe_a, mpjpe_b, pa_mpjpe_b,
-                        mpjpe_mean, pa_mpjpe_mean, joint_pa_mpjpe
-    """
-    N, K = pred_a.shape[:2]
-    if mask is None:
-        mask = np.ones((N, K), dtype=bool)
-
-    pa, ga = root_align(pred_a, root_idx), root_align(gt_a, root_idx)
-    pb, gb = root_align(pred_b, root_idx), root_align(gt_b, root_idx)
-
-    results = {
-        'mpjpe_a':       keypoint_mpjpe(pa, ga, mask, alignment='none'),
-        'pa_mpjpe_a':    keypoint_mpjpe(pa, ga, mask, alignment='procrustes'),
-        'mpjpe_b':       keypoint_mpjpe(pb, gb, mask, alignment='none'),
-        'pa_mpjpe_b':    keypoint_mpjpe(pb, gb, mask, alignment='procrustes'),
-    }
-    results['mpjpe_mean']    = (results['mpjpe_a']    + results['mpjpe_b'])    / 2
-    results['pa_mpjpe_mean'] = (results['pa_mpjpe_a'] + results['pa_mpjpe_b']) / 2
-    results['joint_pa_mpjpe'] = joint_pa_mpjpe_two_person(pred_a, gt_a, pred_b, gt_b)
-    return results
 
 def resolve_ab_assignment(
     bm,

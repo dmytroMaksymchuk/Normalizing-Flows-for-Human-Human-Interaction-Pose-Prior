@@ -1,6 +1,5 @@
 import os
 
-
 class ResultsAccumulator:
     def __init__(self):
         self._data: dict[float, dict[str, dict[str, list[float]]]] = {}
